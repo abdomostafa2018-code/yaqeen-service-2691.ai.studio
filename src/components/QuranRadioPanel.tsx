@@ -32,7 +32,10 @@ export const RADIO_STATIONS: RadioStation[] = [
     country: 'عامة',
     name: 'إذاعة تراتيل قصيرة وخاشعة',
     subtitle: 'مختارات متواصلة من التلاوات الهادئة والخاشعة لكبار القرّاء.',
-    streams: ['https://qurango.net/radio/tarateel'],
+    streams: [
+      'https://qurango.net/radio/tarateel',
+      'https://backup.qurango.net/radio/tarateel',
+    ],
     accentBg: 'from-[#2A2315] to-[#5B4720]',
   },
   {
@@ -86,7 +89,7 @@ export const RADIO_STATIONS: RadioStation[] = [
     subtitle: 'بث متواصل لتكبيرات العيد وأجواء الفرح الإيمانية.',
     streams: [
       'https://backup.qurango.net/radio/eid',
-      'https://qurango.net/radio/eid',
+      'https://archive.org/download/eid-takbeerat/EidTakbeerat.mp3',
     ],
     accentBg: 'from-[#232011] to-[#56481D]',
   },

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { CalculationMethodId, CityInfo, NotificationSettings } from '../types';
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from '../data/adhanVoices';
 import {
+  getNativeNotificationDiagnostics,
   isAndroidNative,
   isCapacitorNative,
   isIosNative,
@@ -92,8 +93,41 @@ export function useAppNotifications({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<LocalNotificationNotice | null>(null);
   const [serverDiag, setServerDiag] = useState<ServerPushDiagnosticStatus | null>(null);
+  const [diagInfo, setDiagInfo] = useState<{
+    permission: string;
+    pendingCount: number;
+    lastError: string | null;
+  } | null>(null);
 
   const clearNotice = useCallback(() => setNotice(null), []);
+
+  const refreshDiagnostics = useCallback(async () => {
+    if (!isNative) return null;
+    try {
+      const snap = await getNativeNotificationDiagnostics();
+      const next = {
+        permission: snap.localPermission,
+        pendingCount: snap.pendingCount,
+        lastError: snap.lastScheduleError,
+      };
+      setDiagInfo(next);
+      return next;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const next = {
+        permission: 'unknown',
+        pendingCount: 0,
+        lastError: msg.slice(0, 180),
+      };
+      setDiagInfo(next);
+      return next;
+    }
+  }, [isNative]);
+
+  useEffect(() => {
+    if (!isOpen || !isNative) return;
+    void refreshDiagnostics();
+  }, [isOpen, isNative, refreshDiagnostics]);
 
   // Only query server push status on Web/PWA — never touch Firestore/API from native local alerts
   useEffect(() => {
@@ -126,17 +160,19 @@ export function useAppNotifications({
           ? { type: 'success', text: 'سيصل «اختبار إشعار الأذان الآن» خلال ثانيتين.' }
           : { type: 'error', text: res.error || 'تعذّر إرسال اختبار الأذان.' }
       );
+      void refreshDiagnostics();
       return res.ok;
     } catch (err) {
       setNotice({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذّر إرسال اختبار الأذان الآن.',
       });
+      void refreshDiagnostics();
       return false;
     } finally {
       setBusy(false);
     }
-  }, [selectedCity.name, settings.adhanVoiceId]);
+  }, [refreshDiagnostics, selectedCity.name, settings.adhanVoiceId]);
 
   const sendPrePrayerTest = useCallback(async () => {
     setBusy(true);
@@ -154,17 +190,19 @@ export function useAppNotifications({
           ? { type: 'success', text: 'سيصل «اختبار تنبيه قبل الصلاة» خلال ثانيتين.' }
           : { type: 'error', text: res.error || 'تعذّر إرسال تنبيه قبل الصلاة.' }
       );
+      void refreshDiagnostics();
       return res.ok;
     } catch (err) {
       setNotice({
         type: 'error',
         text: err instanceof Error ? err.message : 'تعذّر إرسال تنبيه قبل الصلاة الآن.',
       });
+      void refreshDiagnostics();
       return false;
     } finally {
       setBusy(false);
     }
-  }, [selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]);
+  }, [refreshDiagnostics, selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]);
 
   const sendDhikrTest = useCallback(
     async (kind: DhikrNotificationKind | 'dhikr' = 'dhikr') => {
@@ -185,18 +223,20 @@ export function useAppNotifications({
             ? { type: 'success', text: `تم إرسال اختبار إشعار «${sample.title}».` }
             : { type: 'error', text: res.error || 'تعذّر إرسال إشعار الذكر.' }
         );
+        void refreshDiagnostics();
         return res.ok;
       } catch (err) {
         setNotice({
           type: 'error',
           text: err instanceof Error ? err.message : 'تعذّر إرسال إشعار الذكر الآن.',
         });
+        void refreshDiagnostics();
         return false;
       } finally {
         setBusy(false);
       }
     },
-    [selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]
+    [refreshDiagnostics, selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]
   );
 
   const rescheduleLocalPrayers = useCallback(async () => {
@@ -208,6 +248,7 @@ export function useAppNotifications({
           type: 'error',
           text: 'يرجى السماح بإذن الإشعارات (POST_NOTIFICATIONS) لتطبيق يقين أولاً.',
         });
+        void refreshDiagnostics();
         return 0;
       }
       const count = onRescheduleNativePrayers
@@ -222,6 +263,7 @@ export function useAppNotifications({
             ? `تمت إعادة جدولة ${count} تنبيه للأذان والأذكار على مستوى النظام بنجاح.`
             : 'لم تُجدول تنبيهات — تأكد من تفعيل زر التنبيهات ومنح إذن الإشعارات.',
       });
+      void refreshDiagnostics();
       return count;
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -229,11 +271,12 @@ export function useAppNotifications({
         type: 'error',
         text: msg || 'تعذّرت إعادة جدولة المواقيت الآن.',
       });
+      void refreshDiagnostics();
       return 0;
     } finally {
       setBusy(false);
     }
-  }, [methodId, onRescheduleNativePrayers, selectedCity, settings]);
+  }, [methodId, onRescheduleNativePrayers, refreshDiagnostics, selectedCity, settings]);
 
   const openExactAlarmSettings = useCallback(async () => {
     try {
@@ -260,6 +303,8 @@ export function useAppNotifications({
     setNotice,
     clearNotice,
     serverDiag,
+    diagInfo,
+    refreshDiagnostics,
     sendAdhanTest,
     sendPrePrayerTest,
     sendDhikrTest,

@@ -126,6 +126,8 @@ export function NotificationsPanel({
     notice: diagNotice,
     setNotice: setDiagNotice,
     serverDiag,
+    diagInfo,
+    refreshDiagnostics,
     sendAdhanTest,
     sendPrePrayerTest,
     rescheduleLocalPrayers,
@@ -363,6 +365,44 @@ export function NotificationsPanel({
                       {diagNotice.text}
                     </p>
                   )}
+
+                  <div className="rounded-xl bg-black/20 border border-white/15 px-3 py-2 space-y-1 text-[10.5px] leading-relaxed">
+                    <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/10">
+                      <span className="font-semibold text-[#F6DF9F]">سجل التشخيص السريع</span>
+                      <button
+                        type="button"
+                        onClick={() => void refreshDiagnostics()}
+                        className="inline-flex items-center gap-1 text-[10px] text-white/80 hover:text-white transition-colors"
+                        aria-label="تحديث سجل التشخيص"
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        <span>تحديث</span>
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">إذن POST_NOTIFICATIONS</span>
+                      <span dir="ltr" className="font-mono font-semibold text-white">
+                        {diagInfo?.permission ?? '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">الإشعارات المجدولة (pending)</span>
+                      <span dir="ltr" className="font-mono font-semibold text-white">
+                        {diagInfo?.pendingCount ?? 0}
+                      </span>
+                    </div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span className="text-white/75 shrink-0">آخر خطأ جدولة</span>
+                      <span
+                        dir="ltr"
+                        className={`font-mono text-left break-all ${
+                          diagInfo?.lastError ? 'text-rose-200 font-semibold' : 'text-[#66C7A3]'
+                        }`}
+                      >
+                        {diagInfo?.lastError || 'لا يوجد'}
+                      </span>
+                    </div>
+                  </div>
 
                   <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
                     تنويه مهم عن صوت الأذان الكامل: تشغيل مقطع أذان طويل في الخلفية أو والشاشة مقفلة يخضع لقيود النظام والبطارية؛ لذلك يُرسل تنبيه صامت النظام (بدون نغمة متداخلة) في موعد الصلاة، وعند لمس الإشعار يفتح مشغل الأذان الكامل فوراً.

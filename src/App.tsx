@@ -157,6 +157,7 @@ const UpcomingOccasionsView = lazy(() => import('./components/UpcomingOccasionsV
 const SunnahLibraryView = lazy(() => import('./components/SunnahLibraryView').then((m) => ({ default: m.SunnahLibraryView })));
 const ContactView = lazy(() => import('./components/ContactView').then((m) => ({ default: m.ContactView })));
 const TawasheehView = lazy(() => import('./components/TawasheehView').then((m) => ({ default: m.TawasheehView })));
+const ShaarawiView = lazy(() => import('./components/ShaarawiView').then((m) => ({ default: m.ShaarawiView })));
 import {
   formatTrackDuration,
   TAWASHEEH_TRACKS,
@@ -3191,6 +3192,7 @@ export default function App() {
     { id: 'home', label: 'الرئيسية' },
     { id: 'listen', label: 'استمع' },
     { id: 'tawasheeh', label: 'تواشيح' },
+    { id: 'shaarawi', label: 'الشعراوي' },
     { id: 'mushaf', label: 'المصحف' },
     { id: 'sunnah', label: 'السنن' },
     { id: 'occasions', label: 'المناسبات' },
@@ -3502,6 +3504,9 @@ export default function App() {
               </button>
               <button type="button" onClick={() => handleNavigate('tawasheeh')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
                 <span>تواشيح وابتهالات</span>
+              </button>
+              <button type="button" onClick={() => handleNavigate('shaarawi')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
+                <span>الشيخ الشعراوي</span>
               </button>
               <button type="button" onClick={() => handleNavigate('sunnah')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
                 <span>كتب السنن التسعة</span>
@@ -3970,6 +3975,8 @@ export default function App() {
             onTogglePlay={handleToggleTawasheehPlay}
           />
         )}
+
+        {route === 'shaarawi' && <ShaarawiView />}
 
         {route === 'occasions' && (
           <UpcomingOccasionsView

@@ -1037,6 +1037,14 @@ export function HomeView({
               action: () => onNavigate('tawasheeh'),
             },
             {
+              badgeId: 'shaarawi',
+              title: 'الشيخ محمد متولي الشعراوي',
+              desc: 'سيرة كاملة لإمام الدعاة مع خواطره ودروسه في تفسير القرآن الكريم وأدعيته المختارة بصوت واضح.',
+              icon: BookOpen,
+              isNew: true,
+              action: () => onNavigate('shaarawi'),
+            },
+            {
               badgeId: 'occasions',
               title: 'المناسبات القادمة',
               desc: 'قسم مستقل للمناسبات الإسلامية باليوم والساعة والدقيقة والثانية مع ضبط فرق الرؤية حسب بلدك أو يدوياً.',

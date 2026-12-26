@@ -1028,17 +1028,24 @@ export async function scheduleAndroidPrayerNotifications(
 
     // 4) Schedule NEW batch first via OS AlarmManager (with safe fallbacks for restricted ROMs / icons)
     let fallbackUsed = exactAlarmStatus === 'denied';
+    let fallbackError: string | null = null;
     try {
       await LocalNotifications.schedule({ notifications: cappedSelected });
-    } catch {
+    } catch (err1) {
       fallbackUsed = true;
+      const msg1 = err1 instanceof Error ? err1.message : String(err1);
+      fallbackError = `exact/icon: ${msg1}`.slice(0, 180);
+      console.warn('[YaqeenNotifications] Primary schedule failed, retrying without allowWhileIdle:', err1);
       const relaxed = cappedSelected.map((n) => ({
         ...n,
         schedule: n.schedule?.at ? { at: n.schedule.at, allowWhileIdle: false } : n.schedule,
       }));
       try {
         await LocalNotifications.schedule({ notifications: relaxed });
-      } catch {
+      } catch (err2) {
+        const msg2 = err2 instanceof Error ? err2.message : String(err2);
+        fallbackError = `relaxed: ${msg2}`.slice(0, 180);
+        console.warn('[YaqeenNotifications] Relaxed schedule failed, retrying without smallIcon:', err2);
         // Final fallback without custom smallIcon in case a ROM rejects the drawable name
         const minimal = relaxed.map(({ smallIcon: _si, ...rest }) => rest);
         await LocalNotifications.schedule({ notifications: minimal });
@@ -1051,7 +1058,9 @@ export async function scheduleAndroidPrayerNotifications(
     if (obsoleteIds.length > 0) {
       await LocalNotifications.cancel({
         notifications: obsoleteIds.map((id) => ({ id })),
-      }).catch(() => undefined);
+      }).catch((cancelErr) => {
+        console.warn('[YaqeenNotifications] Failed to cancel obsolete IDs:', cancelErr);
+      });
     }
 
     writeLocalJson(LS_SCHEDULE_META_KEY, {
@@ -1063,11 +1072,13 @@ export async function scheduleAndroidPrayerNotifications(
       cityName: city.name,
       methodId,
       dateKey: todayParts.dateKey,
+      ...(fallbackError ? { lastError: fallbackError } : {}),
     } satisfies NativeScheduleMeta);
 
     return cappedSelected.length;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
+    console.error('[YaqeenNotifications] scheduleAndroidPrayerNotifications failed:', err);
     writeLocalJson(LS_SCHEDULE_META_KEY, {
       lastScheduledAt: existingMeta?.lastScheduledAt ?? 0,
       count: existingMeta?.count ?? 0,
@@ -1253,12 +1264,14 @@ export async function sendNativeDiagnosticNotification(
 
     try {
       await LocalNotifications.schedule({ notifications: [diagNotif] });
-    } catch {
+    } catch (err1) {
+      console.warn('[YaqeenNotifications] Diagnostic schedule failed, retrying without allowWhileIdle:', err1);
       try {
         await LocalNotifications.schedule({
           notifications: [{ ...diagNotif, schedule: { at: fireAt, allowWhileIdle: false } }],
         });
-      } catch {
+      } catch (err2) {
+        console.warn('[YaqeenNotifications] Diagnostic relaxed schedule failed, retrying without smallIcon:', err2);
         const { smallIcon: _si, ...minimal } = diagNotif;
         await LocalNotifications.schedule({
           notifications: [{ ...minimal, schedule: { at: fireAt, allowWhileIdle: false } }],
@@ -1267,7 +1280,28 @@ export async function sendNativeDiagnosticNotification(
     }
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[YaqeenNotifications] sendNativeDiagnosticNotification failed:', err);
+    const prev = readLocalJson<NativeScheduleMeta>(LS_SCHEDULE_META_KEY);
+    if (prev) {
+      writeLocalJson(LS_SCHEDULE_META_KEY, {
+        ...prev,
+        lastError: `test(${kind}): ${msg}`.slice(0, 180),
+      } satisfies NativeScheduleMeta);
+    } else {
+      writeLocalJson(LS_SCHEDULE_META_KEY, {
+        lastScheduledAt: 0,
+        count: 0,
+        exactAlarmStatus: 'unknown',
+        fallbackUsed: true,
+        cityId: '',
+        cityName,
+        methodId: 'umm_al_qura',
+        dateKey: '',
+        lastError: `test(${kind}): ${msg}`.slice(0, 180),
+      } satisfies NativeScheduleMeta);
+    }
+    return { ok: false, error: msg };
   }
 }
 
@@ -1333,11 +1367,14 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
   }
 
   let pendingList: Array<{ id: number; title?: string; at?: string }> = [];
+  let pendingTotalCount = 0;
   let pendingPrayerCount = 0;
+  let pendingReadFailed: string | null = null;
   if (native && isPluginAvailable('LocalNotifications')) {
     try {
       const pending = await LocalNotifications.getPending();
       const items = pending?.notifications ?? [];
+      pendingTotalCount = items.length;
       pendingList = items
         .slice(0, 8)
         .map((n) => ({
@@ -1346,10 +1383,11 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
           at: n.schedule?.at ? String(n.schedule.at) : undefined,
         }));
       pendingPrayerCount = items.filter(
-        (n) => typeof n.id === 'number' && n.id >= PRAYER_ALARM_ID_MIN && n.id <= PRAYER_ALARM_ID_MAX
+        (n) => typeof n.id === 'number' && n.id >= PRAYER_ALARM_ID_MIN && n.id <= DHIKR_ALARM_ID_MAX
       ).length;
-    } catch {
-      // ignore
+    } catch (pendingErr) {
+      pendingReadFailed = pendingErr instanceof Error ? pendingErr.message : String(pendingErr);
+      console.warn('[YaqeenNotifications] LocalNotifications.getPending failed:', pendingErr);
     }
   }
 
@@ -1364,7 +1402,7 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     remindersChannelReady,
     adhanChannelReady,
     channelsCount,
-    pendingCount: pendingPrayerCount || meta?.count || 0,
+    pendingCount: pendingReadFailed ? (meta?.count ?? 0) : pendingTotalCount,
     pendingPrayerCount,
     pendingPreview: pendingList,
     lastScheduledAt: meta?.lastScheduledAt ?? null,

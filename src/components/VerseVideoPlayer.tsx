@@ -49,7 +49,9 @@ export const SCENE_IMAGES: Record<
   | 'mosqueGrand'
   | 'gardenGreen'
   | 'ramadanStreet'
-  | 'eidStreet',
+  | 'eidStreet'
+  | 'ramadanLanternCourtyard'
+  | 'natureRiverDawn',
   string
 > = {
   dawn: '/src/assets/images/verse_video_dawn_1797793091189.jpg',
@@ -72,6 +74,8 @@ export const SCENE_IMAGES: Record<
   gardenGreen: '/src/assets/images/bg_garden_green_1797926593180.jpg',
   ramadanStreet: '/src/assets/images/bg_ramadan_street_1797926593673.jpg',
   eidStreet: '/src/assets/images/bg_eid_street_1797926595751.jpg',
+  ramadanLanternCourtyard: '/assets/backgrounds/ramadan-lantern-courtyard.jpg',
+  natureRiverDawn: '/assets/backgrounds/nature-river-dawn.jpg',
 };
 
 const SLIDE_DURATION_MS = 9500;

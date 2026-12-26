@@ -73,10 +73,12 @@ const REAL_PHOTO_ITEMS: CardArtItem[] = [
   { id: 'desert-img', label: 'كثبان الصحراء والهلال', category: 'quran', style: 'photo', imgKey: 'desert', palette: ['#1A1C26', '#4E3929', '#E9C478'], seed: 3, defaultEffect: 'stars', cssPreview: '' },
   { id: 'dawn-img', label: 'إشراقة الفجر', category: 'quran', style: 'photo', imgKey: 'dawn', palette: ['#182623', '#413D2F', '#E8C986'], seed: 2, defaultEffect: 'sunbeams', cssPreview: '' },
   { id: 'starry-img', label: 'سماء الليل والنجوم', category: 'quran', style: 'photo', imgKey: 'starry', palette: ['#091224', '#1A2B48', '#E9D6A5'], seed: 6, defaultEffect: 'stars', cssPreview: '' },
-  // Ramadan (4)
+  { id: 'nature-river-dawn-img', label: 'نهر الوادي عند الفجر', category: 'quran', style: 'photo', imgKey: 'natureRiverDawn', palette: ['#10251C', '#2B4C38', '#EBD090'], seed: 21, defaultEffect: 'sunbeams', cssPreview: '' },
+  // Ramadan (5)
   { id: 'ramadan-crescent-img', label: 'هلال رمضان الذهبي', category: 'ramadan', style: 'photo', imgKey: 'ramadanCrescent', palette: ['#061C1B', '#0C3230', '#F0CF7F'], seed: 9, defaultEffect: 'stars', cssPreview: '' },
   { id: 'ramadan-fanoos-img', label: 'فانوس ومائدة السحر', category: 'ramadan', style: 'photo', imgKey: 'ramadanFanoos', palette: ['#1B120C', '#3A2312', '#F2C16E'], seed: 10, defaultEffect: 'gold-dust', cssPreview: '' },
   { id: 'ramadan-street-img', label: 'زينة رمضان في الشوارع', category: 'ramadan', style: 'photo', imgKey: 'ramadanStreet', palette: ['#111526', '#332419', '#FAD175'], seed: 19, defaultEffect: 'gold-dust', cssPreview: '' },
+  { id: 'ramadan-lantern-courtyard-img', label: 'صحن المسجد وفوانيس رمضان', category: 'ramadan', style: 'photo', imgKey: 'ramadanLanternCourtyard', palette: ['#0B1F1C', '#283A31', '#F4CE7C'], seed: 22, defaultEffect: 'gold-dust', cssPreview: '' },
   { id: 'lantern-img', label: 'فانوس ليالي رمضان', category: 'ramadan', style: 'photo', imgKey: 'lantern', palette: ['#131018', '#2E2219', '#F0C878'], seed: 11, defaultEffect: 'gold-dust', cssPreview: '' },
   // Eid & Celebrations (3)
   { id: 'eid-fitr-floral-img', label: 'ياسمين عيد الفطر', category: 'eid', style: 'photo', imgKey: 'eidFitrFloral', palette: ['#14342D', '#2D5950', '#F2DFAB'], seed: 12, defaultEffect: 'sunbeams', cssPreview: '' },
