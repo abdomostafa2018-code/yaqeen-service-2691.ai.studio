@@ -19,15 +19,7 @@ import type { CalculationMethodId, CityInfo, NotificationSettings, PrayerKey } f
 import { CALCULATION_METHODS, CITIES, PRAYER_LABELS } from '../utils/prayerTimes';
 import { ADHAN_VOICES } from '../data/adhanVoices';
 import { unlockAudioEngine } from '../utils/sound';
-import {
-  type NativeNotificationDiagnostics,
-  getNativeNotificationDiagnostics,
-  isAndroidNative,
-  isCapacitorNative,
-  requestNativeNotificationPermissions,
-  sendNativeDiagnosticNotification,
-} from '../lib/androidBridge';
-import { type ServerPushDiagnosticStatus, fetchServerPushStatus } from '../utils/webPush';
+import { useAppNotifications } from '../hooks/useAppNotifications';
 
 interface NotificationsPanelProps {
   isOpen: boolean;
@@ -127,36 +119,32 @@ export function NotificationsPanel({
   const [activeTab, setActiveTab] = useState<SettingsTab>('adhan');
   const [previewVoiceId, setPreviewVoiceId] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
-  const nativeMode = isCapacitorNative();
-  const androidNative = isAndroidNative();
-  const [nativeDiag, setNativeDiag] = useState<NativeNotificationDiagnostics | null>(null);
-  const [serverDiag, setServerDiag] = useState<ServerPushDiagnosticStatus | null>(null);
-  const [diagBusy, setDiagBusy] = useState(false);
-  const [diagNotice, setDiagNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
-
-  const refreshDiagnostics = async () => {
-    setDiagBusy(true);
-    try {
-      const [nDiag, sDiag] = await Promise.all([
-        getNativeNotificationDiagnostics(),
-        fetchServerPushStatus(),
-      ]);
-      setNativeDiag(nDiag);
-      setServerDiag(sDiag);
-    } finally {
-      setDiagBusy(false);
-    }
-  };
+  const {
+    isNative: nativeMode,
+    isAndroid: androidNative,
+    busy: diagBusy,
+    notice: diagNotice,
+    setNotice: setDiagNotice,
+    serverDiag,
+    sendAdhanTest,
+    sendPrePrayerTest,
+    rescheduleLocalPrayers,
+    openNotificationSettings,
+    openExactAlarmSettings,
+    openBatterySettings,
+  } = useAppNotifications({
+    isOpen,
+    settings,
+    selectedCity,
+    methodId,
+    onRescheduleNativePrayers,
+  });
 
   useEffect(() => {
-    if (!isOpen) {
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause();
-        setPreviewVoiceId(null);
-      }
-      return;
+    if (!isOpen && previewAudioRef.current) {
+      previewAudioRef.current.pause();
+      setPreviewVoiceId(null);
     }
-    void refreshDiagnostics();
   }, [isOpen]);
 
   useEffect(() => {
@@ -313,348 +301,72 @@ export function NotificationsPanel({
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {activeTab === 'adhan' && (
             <>
-              {/* Android Native: clean test & reschedule card ONLY (status section removed) */}
-              {androidNative ? (
-                <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-3 shadow-sm">
-                  {nativeDiag && nativeDiag.localPermission !== 'granted' && (
-                    <button
-                      type="button"
-                      disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        try {
-                          const perms = await requestNativeNotificationPermissions();
-                          if (perms.local === 'granted' && onRescheduleNativePrayers) {
-                            const count = await onRescheduleNativePrayers();
-                            setDiagNotice({
-                              type: 'success',
-                              text: count > 0 ? 'تم التفعيل وإعادة الجدولة بنجاح.' : 'تم تفعيل الإشعارات بنجاح.',
-                            });
-                          } else if (perms.local === 'denied') {
-                            setDiagNotice({
-                              type: 'error',
-                              text: 'يرجى السماح بالإشعارات لتطبيق يقين من إعدادات الهاتف.',
-                            });
-                          }
-                        } finally {
-                          await refreshDiagnostics();
-                        }
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
-                    >
-                      تفعيل الإشعارات
-                    </button>
-                  )}
-
-                  <div className="space-y-1.5">
-                    <h3 className="text-xs font-semibold text-[#F6DF9F]">اختبار إشعار</h3>
-                    <div className="grid grid-cols-2 gap-1.5">
-                      <button
-                        type="button"
-                        disabled={diagBusy}
-                        onClick={async () => {
-                          setDiagBusy(true);
-                          try {
-                            if (onTestAdhanNotification) {
-                              onTestAdhanNotification(settings.adhanVoiceId);
-                              setDiagNotice({ type: 'success', text: 'تم إرسال اختبار إشعار الأذان.' });
-                            } else {
-                              const res = await sendNativeDiagnosticNotification(
-                                'adhan',
-                                settings.adhanVoiceId,
-                                selectedCity.name
-                              );
-                              setDiagNotice(
-                                res.ok
-                                  ? { type: 'success', text: 'تم إرسال اختبار إشعار الأذان.' }
-                                  : { type: 'error', text: res.error || 'تعذّر إرسال اختبار الأذان.' }
-                              );
-                            }
-                          } finally {
-                            setDiagBusy(false);
-                          }
-                        }}
-                        className="py-2 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
-                      >
-                        أذان
-                      </button>
-                      <button
-                        type="button"
-                        disabled={diagBusy}
-                        onClick={async () => {
-                          setDiagBusy(true);
-                          try {
-                            const res = await sendNativeDiagnosticNotification(
-                              'pre-prayer',
-                              settings.adhanVoiceId,
-                              selectedCity.name,
-                              'الظهر',
-                              settings.prayerLeadMinutes > 0 ? settings.prayerLeadMinutes : 10
-                            );
-                            setDiagNotice(
-                              res.ok
-                                ? { type: 'success', text: 'تم إرسال اختبار إشعار قبل الصلاة.' }
-                                : { type: 'error', text: res.error || 'تعذّر إرسال اختبار قبل الصلاة.' }
-                            );
-                          } finally {
-                            setDiagBusy(false);
-                          }
-                        }}
-                        className="py-2 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
-                      >
-                        قبل الصلاة
-                      </button>
-                      <button
-                        type="button"
-                        disabled={diagBusy}
-                        onClick={() => {
-                          onTestSalawat();
-                          setDiagNotice({ type: 'success', text: 'تم إرسال اختبار إشعار الصلاة على النبي ﷺ.' });
-                        }}
-                        className="py-2 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
-                      >
-                        صلاة على النبي ﷺ
-                      </button>
-                      <button
-                        type="button"
-                        disabled={diagBusy}
-                        onClick={() => {
-                          onTestIstighfar();
-                          setDiagNotice({ type: 'success', text: 'تم إرسال اختبار إشعار الاستغفار.' });
-                        }}
-                        className="py-2 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
-                      >
-                        استغفار
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-1.5">
+              {/* Native (Android / iOS): clean action buttons & disclaimer only (no status boxes or Firestore indicator) */}
+              {nativeMode ? (
+                <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-2.5 shadow-sm">
+                  <div className="grid grid-cols-1 gap-2">
                     <button
                       type="button"
                       disabled={diagBusy}
                       onClick={() => {
-                        onTestNotification();
-                        setDiagNotice({ type: 'success', text: 'تم إرسال اختبار التنبيه.' });
-                      }}
-                      className="py-2 px-3 rounded-xl bg-black/25 hover:bg-black/35 border border-white/15 text-white text-xs font-semibold transition-colors"
-                    >
-                      اختبار تنبيه
-                    </button>
-                    <button
-                      type="button"
-                      disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        try {
-                          const perms = await requestNativeNotificationPermissions();
-                          if (perms.local !== 'granted') {
-                            setDiagNotice({
-                              type: 'error',
-                              text: 'يرجى السماح بالإشعارات أولاً لإتمام إعادة الجدولة.',
-                            });
-                            return;
-                          }
-                          if (onRescheduleNativePrayers) {
-                            const count = await onRescheduleNativePrayers();
-                            setDiagNotice({
-                              type: count > 0 ? 'success' : 'info',
-                              text:
-                                count > 0
-                                  ? 'تمت إعادة جدولة الأذان والأذكار بنجاح.'
-                                  : 'لم تُجدول تنبيهات — تأكد من تفعيل التنبيهات.',
-                            });
-                          }
-                        } finally {
-                          await refreshDiagnostics();
-                        }
-                      }}
-                      className="py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
-                    >
-                      إعادة جدولة
-                    </button>
-                  </div>
-
-                  {diagNotice && (
-                    <p
-                      role="alert"
-                      className={`text-[11px] rounded-xl px-3 py-2 border leading-relaxed ${
-                        diagNotice.type === 'success'
-                          ? 'bg-[#66C7A3]/20 text-[#E7FFF5] border-[#66C7A3]/45'
-                          : diagNotice.type === 'error'
-                          ? 'bg-rose-500/25 text-rose-50 border-rose-300/45'
-                          : 'bg-black/25 text-white/90 border-white/20'
-                      }`}
-                    >
-                      {diagNotice.text}
-                    </p>
-                  )}
-                </section>
-              ) : nativeMode ? (
-                <section className="rounded-2xl bg-gradient-to-l from-[#0E3B2B] to-[#14533C] text-white border border-[#E2C27A]/40 p-4 space-y-3 shadow-sm">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="text-sm font-semibold text-[#F6DF9F]">
-                        حالة الإشعارات المحلية (تطبيق يقين)
-                      </h3>
-                      <p className="text-[11px] text-white/85 mt-0.5 leading-relaxed">
-                        تُجدول مواقيت الأذان وتنبيه «اقتربت الصلاة» محلياً على جهازك بدون الاعتماد على Service Worker أو المتصفح.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={diagBusy}
-                      onClick={() => void refreshDiagnostics()}
-                      className="shrink-0 p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white disabled:opacity-50"
-                      aria-label="تحديث التشخيص"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${diagBusy ? 'animate-spin' : ''}`} />
-                    </button>
-                  </div>
-
-                  {/* Real status summary rows */}
-                  <div className="grid grid-cols-2 gap-2 text-[11px]">
-                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
-                      <span className="text-white/70 block">إذن الإشعارات</span>
-                      <strong className={nativeDiag?.localPermission === 'granted' ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
-                        {nativeDiag?.localPermission === 'granted'
-                          ? 'مسموح'
-                          : nativeDiag?.localPermission === 'denied'
-                          ? 'مرفوض'
-                          : 'بانتظار السماح'}
-                      </strong>
-                    </div>
-                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
-                      <span className="text-white/70 block">التنبيهات المجدولة فعلياً</span>
-                      <strong className="text-white tabular-nums">
-                        {nativeDiag?.pendingPrayerCount ?? nativeDiag?.lastScheduledCount ?? 0} تنبيه
-                      </strong>
-                    </div>
-                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
-                      <span className="text-white/70 block">آخر جدولة</span>
-                      <strong className="text-white tabular-nums">
-                        {nativeDiag?.lastScheduledAt
-                          ? new Date(nativeDiag.lastScheduledAt).toLocaleTimeString('ar-EG', {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
-                          : 'لم تتم بعد'}
-                      </strong>
-                    </div>
-                    <div className="rounded-xl bg-black/20 border border-white/10 px-2.5 py-2">
-                      <span className="text-white/70 block">حالة ربط Firestore / التوكن</span>
-                      <strong className={nativeDiag?.pushTokenPresent || serverDiag?.firestoreConnected ? 'text-[#7BE3BC]' : 'text-[#F6DF9F]'}>
-                        {nativeDiag?.pushTokenPresent
-                          ? 'توكن مسجّل'
-                          : serverDiag?.storeMode === 'firestore'
-                          ? serverDiag.firestoreConnected
-                            ? 'Firestore متصل'
-                            : 'تعذّر Firestore'
-                          : serverDiag?.storeMode === 'file'
-                          ? 'خادم محلي'
-                          : 'محلي فقط'}
-                      </strong>
-                    </div>
-                  </div>
-
-                  {nativeDiag?.localPermission !== 'granted' && (
-                    <button
-                      type="button"
-                      disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        const perms = await requestNativeNotificationPermissions();
-                        if (perms.local === 'granted' && onRescheduleNativePrayers) {
-                          const count = await onRescheduleNativePrayers();
-                          setDiagNotice({ type: 'success', text: `تم منح الإذن وجدولة ${count} تنبيه للصلاة.` });
-                        } else if (perms.local === 'denied') {
+                        if (onTestAdhanNotification) {
+                          onTestAdhanNotification(settings.adhanVoiceId);
                           setDiagNotice({
-                            type: 'error',
-                            text: 'تم رفض إذن الإشعارات من إعدادات الجهاز.',
+                            type: 'success',
+                            text: 'سيصل «اختبار إشعار الأذان الآن» خلال ثانيتين.',
                           });
+                        } else {
+                          void sendAdhanTest();
                         }
-                        await refreshDiagnostics();
                       }}
-                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
-                    >
-                      السماح بالإشعارات وجدولة المواقيت الآن
-                    </button>
-                  )}
-
-                  {/* Diagnostic test buttons */}
-                  <div className="grid grid-cols-1 gap-1.5">
-                    <button
-                      type="button"
-                      disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        const res = await sendNativeDiagnosticNotification(
-                          'adhan',
-                          settings.adhanVoiceId,
-                          selectedCity.name
-                        );
-                        setDiagNotice(
-                          res.ok
-                            ? { type: 'success', text: 'سيصل «اختبار إشعار الأذان الآن» خلال ثانيتين.' }
-                            : { type: 'error', text: res.error || 'تعذّر إرسال اختبار الأذان.' }
-                        );
-                        await refreshDiagnostics();
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
+                      className="w-full py-2.5 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold disabled:opacity-60 transition-colors"
                     >
                       اختبار إشعار الأذان الآن
                     </button>
                     <button
                       type="button"
                       disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        const res = await sendNativeDiagnosticNotification(
-                          'pre-prayer',
-                          settings.adhanVoiceId,
-                          selectedCity.name,
-                          'الظهر',
-                          settings.prayerLeadMinutes > 0 ? settings.prayerLeadMinutes : 10
-                        );
-                        setDiagNotice(
-                          res.ok
-                            ? { type: 'success', text: 'سيصل «اختبار تنبيه قبل الصلاة» خلال ثانيتين.' }
-                            : { type: 'error', text: res.error || 'تعذّر إرسال تنبيه قبل الصلاة.' }
-                        );
-                        await refreshDiagnostics();
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold transition-colors"
+                      onClick={() => void sendPrePrayerTest()}
+                      className="w-full py-2.5 px-3 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-semibold disabled:opacity-60 transition-colors"
                     >
                       اختبار تنبيه قبل الصلاة
                     </button>
                     <button
                       type="button"
                       disabled={diagBusy}
-                      onClick={async () => {
-                        setDiagBusy(true);
-                        if (onRescheduleNativePrayers) {
-                          const count = await onRescheduleNativePrayers();
-                          setDiagNotice({
-                            type: count > 0 ? 'success' : 'info',
-                            text:
-                              count > 0
-                                ? `تمت إعادة جدولة ${count} تنبيه للأذان وما قبل الصلاة بنجاح.`
-                                : 'لم تُجدول تنبيهات — تأكد من تفعيل زر التنبيهات ومنح إذن الإشعارات.',
-                          });
-                        }
-                        await refreshDiagnostics();
-                      }}
-                      className="w-full py-2 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
+                      onClick={() => void rescheduleLocalPrayers()}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#E2C27A] text-[#111A16] text-xs font-bold hover:bg-[#f0d89d] disabled:opacity-60 transition-colors"
                     >
                       إعادة جدولة المواقيت الآن
                     </button>
                   </div>
 
-                  {nativeDiag?.lastScheduleError && (
-                    <p className="text-[11px] text-[#FFF4D1] bg-amber-500/20 rounded-xl px-3 py-2 border border-[#E2C27A]/40">
-                      ملاحظة الجدولة: {nativeDiag.lastScheduleError}
-                    </p>
+                  {androidNative && (
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void openNotificationSettings()}
+                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
+                      >
+                        إعدادات الإشعارات
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openExactAlarmSettings()}
+                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
+                      >
+                        المنبهات الدقيقة
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void openBatterySettings()}
+                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
+                      >
+                        إعدادات البطارية
+                      </button>
+                    </div>
                   )}
+
                   {diagNotice && (
                     <p
                       role="alert"
@@ -669,6 +381,7 @@ export function NotificationsPanel({
                       {diagNotice.text}
                     </p>
                   )}
+
                   <p className="text-[10.5px] leading-relaxed text-white/80 bg-black/15 rounded-xl px-3 py-2 border border-white/10">
                     تنويه مهم عن صوت الأذان الكامل: تشغيل مقطع أذان طويل في الخلفية أو والشاشة مقفلة يخضع لقيود النظام والبطارية؛ لذلك يُرسل تنبيه صامت النظام (بدون نغمة متداخلة) في موعد الصلاة، وعند لمس الإشعار يفتح مشغل الأذان الكامل فوراً.
                   </p>
@@ -1355,7 +1068,7 @@ export function NotificationsPanel({
                 )}
                 {nativeMode && (
                   <p className="text-[11px] text-[#14533C] dark:text-[#66C7A3]">
-                    تعمل إشعارات الأذان ومواقيت الصلاة محلياً على جهازك ({nativeDiag?.pendingPrayerCount ?? 0} تنبيه مجدول حالياً).
+                    تعمل إشعارات الأذان ومواقيت الصلاة محلياً على جهازك بدون الاعتماد على Firestore أو المتصفح.
                   </p>
                 )}
                 {pushFeedback && (

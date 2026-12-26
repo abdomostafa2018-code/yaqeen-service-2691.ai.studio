@@ -129,6 +129,7 @@ import {
   scheduleAndroidPrayerNotifications,
   sendNativeDiagnosticNotification,
 } from './lib/androidBridge';
+import { pickRandomDhikrNotification } from './hooks/useAppNotifications';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
 const MushafAudioView = lazy(() => import('./components/MushafAudioView').then((m) => ({ default: m.MushafAudioView })));
@@ -1722,7 +1723,7 @@ export default function App() {
         body
       );
       if (res.ok && notifSettings.soundEnabled && isAndroidNative()) {
-        if (kind === 'salawat' || kind === 'istighfar' || kind === 'general') {
+        if (kind === 'salawat' || kind === 'istighfar' || kind === 'nafaha' || kind === 'general') {
           try {
             sessionStorage.setItem('yaqeen_last_diag_spoken_at', String(Date.now()));
           } catch {
@@ -1747,7 +1748,7 @@ export default function App() {
             spokenFallbackText: body || title,
             androidTts: true,
           });
-        } else if (kind === 'general') {
+        } else if (kind === 'nafaha' || kind === 'general') {
           playMaleNotificationVoice({
             volume: notifSettings.adhanVolume,
             spokenFallbackText: body || title,
@@ -1764,6 +1765,8 @@ export default function App() {
                   ? 'تم إرسال اختبار إشعار الصلاة على النبي ﷺ.'
                   : kind === 'istighfar'
                   ? 'تم إرسال اختبار إشعار الاستغفار.'
+                  : kind === 'nafaha'
+                  ? 'تم إرسال اختبار إشعار النفحة القرآنية.'
                   : kind === 'adhan'
                   ? 'تم إرسال اختبار إشعار الأذان.'
                   : 'تم إرسال إشعار التجربة بنجاح.',
@@ -4379,23 +4382,20 @@ export default function App() {
         permission={notifPermission}
         onRequestPermission={handleRequestPermission}
         onTestNotification={() => {
-          void triggerBarTest(
-            'general',
-            'تنبيه تجريبي من يقين',
-            'الإشعارات والتنبيهات تصل الآن إلى شريط الموبايل مع الصوت والاهتزاز.'
-          );
+          const sample = pickRandomDhikrNotification('dhikr');
+          void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestSalawat={() => {
-          const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
-          void triggerBarTest('salawat', 'صلِّ على محمد ﷺ', phrase);
+          const sample = pickRandomDhikrNotification('salawat');
+          void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestIstighfar={() => {
-          const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
-          void triggerBarTest('istighfar', 'ذكر واستغفار وتسبيح', phrase);
+          const sample = pickRandomDhikrNotification('istighfar');
+          void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestNafaha={() => {
-          const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
-          void triggerBarTest('nafaha', `نفحات قرآنية · ${v.source}`, `﴿ ${v.text} ﴾ — ${v.reflection}`);
+          const sample = pickRandomDhikrNotification('nafaha');
+          void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestAdhan={(voiceId) => {
           stopAdhanAudio();

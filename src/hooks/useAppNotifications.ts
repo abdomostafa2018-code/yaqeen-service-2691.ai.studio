@@ -1,1 +1,264 @@
-export {};
+import { useCallback, useEffect, useState } from 'react';
+import type { CalculationMethodId, CityInfo, NotificationSettings } from '../types';
+import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from '../data/adhanVoices';
+import {
+  isAndroidNative,
+  isCapacitorNative,
+  isIosNative,
+  openAndroidAppNotificationSettings,
+  openAndroidBatteryOptimizationSettings,
+  openAndroidExactAlarmSettings,
+  requestNativeNotificationPermissions,
+  scheduleAndroidPrayerNotifications,
+  sendNativeDiagnosticNotification,
+} from '../lib/androidBridge';
+import { type ServerPushDiagnosticStatus, fetchServerPushStatus } from '../utils/webPush';
+
+export type DhikrNotificationKind = 'salawat' | 'istighfar' | 'nafaha';
+
+export interface DhikrNotificationSample {
+  kind: DhikrNotificationKind;
+  title: string;
+  body: string;
+}
+
+export interface LocalNotificationNotice {
+  type: 'success' | 'error' | 'info';
+  text: string;
+}
+
+/**
+ * Single source of truth for picking a real Adhkar/Salawat/Istighfar/Nafaha test notification.
+ * Strictly separated from any "اقتربت الصلاة" (pre-prayer) fallback.
+ */
+export function pickRandomDhikrNotification(
+  kind: DhikrNotificationKind | 'dhikr' = 'dhikr'
+): DhikrNotificationSample {
+  const resolvedKind: DhikrNotificationKind =
+    kind === 'dhikr'
+      ? Math.random() < 0.5
+        ? 'salawat'
+        : 'istighfar'
+      : kind;
+
+  if (resolvedKind === 'salawat') {
+    const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
+    return {
+      kind: 'salawat',
+      title: 'صلِّ على محمد ﷺ',
+      body: phrase,
+    };
+  }
+
+  if (resolvedKind === 'istighfar') {
+    const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
+    return {
+      kind: 'istighfar',
+      title: 'ذكر واستغفار وتسبيح',
+      body: phrase,
+    };
+  }
+
+  const verse = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
+  return {
+    kind: 'nafaha',
+    title: `نفحات قرآنية · ${verse.source}`,
+    body: `﴿ ${verse.text} ﴾ — ${verse.reflection}`,
+  };
+}
+
+export interface UseAppNotificationsParams {
+  isOpen: boolean;
+  settings: NotificationSettings;
+  selectedCity: CityInfo;
+  methodId: CalculationMethodId;
+  onRescheduleNativePrayers?: () => Promise<number>;
+}
+
+/**
+ * Unified local notifications controller for Yaqeen / يقين.
+ * On Capacitor Native (Android/iOS), operates 100% locally with zero Firestore/IAM dependency.
+ * On Web/PWA, optionally fetches server Web Push status when the settings drawer opens.
+ */
+export function useAppNotifications({
+  isOpen,
+  settings,
+  selectedCity,
+  methodId,
+  onRescheduleNativePrayers,
+}: UseAppNotificationsParams) {
+  const isNative = isCapacitorNative();
+  const isAndroid = isAndroidNative();
+  const isIos = isIosNative();
+
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<LocalNotificationNotice | null>(null);
+  const [serverDiag, setServerDiag] = useState<ServerPushDiagnosticStatus | null>(null);
+
+  const clearNotice = useCallback(() => setNotice(null), []);
+
+  // Only query server push status on Web/PWA — never touch Firestore/API from native local alerts
+  useEffect(() => {
+    if (!isOpen || isNative) {
+      return;
+    }
+    let cancelled = false;
+    void fetchServerPushStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setServerDiag(status);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, isNative]);
+
+  const sendAdhanTest = useCallback(async () => {
+    setBusy(true);
+    try {
+      const res = await sendNativeDiagnosticNotification(
+        'adhan',
+        settings.adhanVoiceId,
+        selectedCity.name
+      );
+      setNotice(
+        res.ok
+          ? { type: 'success', text: 'سيصل «اختبار إشعار الأذان الآن» خلال ثانيتين.' }
+          : { type: 'error', text: res.error || 'تعذّر إرسال اختبار الأذان.' }
+      );
+      return res.ok;
+    } finally {
+      setBusy(false);
+    }
+  }, [selectedCity.name, settings.adhanVoiceId]);
+
+  const sendPrePrayerTest = useCallback(async () => {
+    setBusy(true);
+    try {
+      const leadMinutes = settings.prayerLeadMinutes > 0 ? settings.prayerLeadMinutes : 10;
+      const res = await sendNativeDiagnosticNotification(
+        'pre-prayer',
+        settings.adhanVoiceId,
+        selectedCity.name,
+        'الظهر',
+        leadMinutes
+      );
+      setNotice(
+        res.ok
+          ? { type: 'success', text: 'سيصل «اختبار تنبيه قبل الصلاة» خلال ثانيتين.' }
+          : { type: 'error', text: res.error || 'تعذّر إرسال تنبيه قبل الصلاة.' }
+      );
+      return res.ok;
+    } finally {
+      setBusy(false);
+    }
+  }, [selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]);
+
+  const sendDhikrTest = useCallback(
+    async (kind: DhikrNotificationKind | 'dhikr' = 'dhikr') => {
+      setBusy(true);
+      try {
+        const sample = pickRandomDhikrNotification(kind);
+        const res = await sendNativeDiagnosticNotification(
+          sample.kind,
+          settings.adhanVoiceId,
+          selectedCity.name,
+          'الظهر',
+          settings.prayerLeadMinutes > 0 ? settings.prayerLeadMinutes : 10,
+          sample.title,
+          sample.body
+        );
+        setNotice(
+          res.ok
+            ? { type: 'success', text: `تم إرسال اختبار إشعار «${sample.title}».` }
+            : { type: 'error', text: res.error || 'تعذّر إرسال إشعار الذكر.' }
+        );
+        return res.ok;
+      } finally {
+        setBusy(false);
+      }
+    },
+    [selectedCity.name, settings.adhanVoiceId, settings.prayerLeadMinutes]
+  );
+
+  const rescheduleLocalPrayers = useCallback(async () => {
+    setBusy(true);
+    try {
+      const perms = await requestNativeNotificationPermissions();
+      if (perms.local !== 'granted') {
+        setNotice({
+          type: 'error',
+          text: 'يرجى السماح بالإشعارات لتطبيق يقين أولاً لإتمام جدولة المواقيت.',
+        });
+        return 0;
+      }
+      const count = onRescheduleNativePrayers
+        ? await onRescheduleNativePrayers()
+        : await scheduleAndroidPrayerNotifications(settings, selectedCity, methodId);
+      setNotice({
+        type: count > 0 ? 'success' : 'info',
+        text:
+          count > 0
+            ? `تمت إعادة جدولة ${count} تنبيه للأذان والأذكار محلياً بنجاح.`
+            : 'لم تُجدول تنبيهات — تأكد من تفعيل التنبيهات ومنح إذن الإشعارات.',
+      });
+      return count;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setNotice({
+        type: 'error',
+        text: msg || 'تعذّرت إعادة جدولة المواقيت الآن.',
+      });
+      return 0;
+    } finally {
+      setBusy(false);
+    }
+  }, [methodId, onRescheduleNativePrayers, selectedCity, settings]);
+
+  const openNotificationSettings = useCallback(async () => {
+    const res = await openAndroidAppNotificationSettings();
+    setNotice({
+      type: res.opened ? 'success' : 'info',
+      text: res.opened ? 'تم فتح إعدادات الإشعارات.' : res.guidance,
+    });
+    return res;
+  }, []);
+
+  const openExactAlarmSettings = useCallback(async () => {
+    const res = await openAndroidExactAlarmSettings();
+    setNotice({
+      type: res.opened ? 'info' : 'info',
+      text: res.guidance,
+    });
+    return res;
+  }, []);
+
+  const openBatterySettings = useCallback(async () => {
+    const res = await openAndroidBatteryOptimizationSettings();
+    setNotice({
+      type: res.opened ? 'success' : 'info',
+      text: res.opened ? 'تم فتح إعدادات البطارية.' : res.guidance,
+    });
+    return res;
+  }, []);
+
+  return {
+    isNative,
+    isAndroid,
+    isIos,
+    busy,
+    notice,
+    setNotice,
+    clearNotice,
+    serverDiag,
+    sendAdhanTest,
+    sendPrePrayerTest,
+    sendDhikrTest,
+    rescheduleLocalPrayers,
+    openNotificationSettings,
+    openExactAlarmSettings,
+    openBatterySettings,
+  };
+}
