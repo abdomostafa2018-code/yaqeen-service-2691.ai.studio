@@ -269,18 +269,24 @@ export async function configureNativeStatusBar(isDark: boolean): Promise<void> {
 
 export async function ensureYaqeenAndroidChannels(): Promise<boolean> {
   if (!isAndroidNative() || !isPluginAvailable('LocalNotifications')) return false;
+  let remindersReady = false;
   try {
-    // Main reminders channel (pre-prayer alerts, adhkar, salawat, daily reminders)
+    // Primary OS-level channel with high importance & default sound so alerts arrive even when app is closed/backgrounded
     await LocalNotifications.createChannel({
       id: ANDROID_CHANNELS.REMINDERS,
       name: 'تذكيرات يقين والمواقيت',
-      description: 'تنبيهات اقتراب الصلاة والأذكار والورد اليومي والتذكير بالصلاة على النبي ﷺ',
+      description: 'تنبيهات الأذان واقتراب الصلاة والأذكار والورد اليومي والتذكير بالصلاة على النبي ﷺ',
       importance: 4,
       vibration: true,
       visibility: 1,
     });
+    remindersReady = true;
+  } catch {
+    remindersReady = false;
+  }
 
-    // Dedicated Adhan / spoken alert channel — strictly NO system sound so OS chime never overlaps Adhan audio
+  try {
+    // Compatibility silent channel (kept for legacy callers / already-installed devices)
     await LocalNotifications.createChannel({
       id: ANDROID_CHANNELS.SILENT_SPEECH,
       name: 'تنبيهات الأذان (صامت النظام)',
@@ -289,7 +295,11 @@ export async function ensureYaqeenAndroidChannels(): Promise<boolean> {
       vibration: true,
       visibility: 1,
     });
+  } catch {
+    // ignore secondary channel errors
+  }
 
+  try {
     // Low-importance background playback control channel
     await LocalNotifications.createChannel({
       id: ANDROID_CHANNELS.MEDIA_PLAYBACK,
@@ -299,11 +309,11 @@ export async function ensureYaqeenAndroidChannels(): Promise<boolean> {
       vibration: false,
       visibility: 1,
     });
-
-    return true;
   } catch {
-    return false;
+    // ignore secondary channel errors
   }
+
+  return remindersReady;
 }
 
 export async function checkNativeNotificationPermissions(): Promise<{
@@ -599,14 +609,11 @@ export function registerAndroidBackButtonListener(
   let disposed = false;
   let handle: { remove: () => Promise<void> } | null = null;
 
-  void CapApp.addListener('backButton', ({ canGoBack }) => {
+  void CapApp.addListener('backButton', () => {
     try {
       const handled = onBack();
       if (handled) return;
-      if (canGoBack) {
-        window.history.back();
-        return;
-      }
+      // Exit cleanly when already at root (never loop through stale WebView history)
       void CapApp.exitApp().catch(() => undefined);
     } catch {
       void CapApp.exitApp().catch(() => undefined);
@@ -637,7 +644,11 @@ export function registerNativeResumeListener(onResume: () => void): () => void {
 
   void CapApp.addListener('appStateChange', ({ isActive }) => {
     if (isActive) {
-      onResume();
+      try {
+        onResume();
+      } catch {
+        // never allow resume callbacks to crash the app
+      }
     }
   })
     .then((h) => {
@@ -681,7 +692,8 @@ export function numericNotificationIdFromNid(nid: string): number {
 export async function scheduleAndroidPrayerNotifications(
   settings: NotificationSettings,
   city: CityInfo,
-  methodId: CalculationMethodId
+  methodId: CalculationMethodId,
+  options?: { requestPermissionIfNeeded?: boolean }
 ): Promise<number> {
   if (!isCapacitorNative() || !isPluginAvailable('LocalNotifications')) return 0;
 
@@ -707,7 +719,7 @@ export async function scheduleAndroidPrayerNotifications(
       if (oldYaqeenIds.length > 0) {
         await LocalNotifications.cancel({
           notifications: oldYaqeenIds.map((id) => ({ id })),
-        });
+        }).catch(() => undefined);
       }
       writeLocalJson(LS_SCHEDULE_META_KEY, {
         lastScheduledAt: nowMs,
@@ -722,8 +734,15 @@ export async function scheduleAndroidPrayerNotifications(
       return 0;
     }
 
-    // 2) Confirm permission (do not blindly re-prompt on every background effect)
-    const permCheck = await LocalNotifications.checkPermissions();
+    // 2) Confirm or request POST_NOTIFICATIONS permission safely
+    let permCheck = await LocalNotifications.checkPermissions().catch(() => ({
+      display: 'prompt' as const,
+    }));
+    if (permCheck?.display !== 'granted' && options?.requestPermissionIfNeeded) {
+      permCheck = await LocalNotifications.requestPermissions().catch(() => ({
+        display: 'denied' as const,
+      }));
+    }
     if (permCheck?.display !== 'granted') {
       writeLocalJson(LS_SCHEDULE_META_KEY, {
         lastScheduledAt: existingMeta?.lastScheduledAt ?? 0,
@@ -860,7 +879,7 @@ export async function scheduleAndroidPrayerNotifications(
           }
         }
 
-        // Exact Adhan alert ("الصلاة الآن") on SILENT_SPEECH channel
+        // Exact Adhan alert ("الصلاة الآن") delivered via OS REMINDERS channel so it always arrives in background/closed
         if (exactUtcMs > nowMs + 15_000) {
           const nid = `local-adhan-${localParts.dateKey}-${key}`;
           rawCandidates.push({
@@ -869,7 +888,7 @@ export async function scheduleAndroidPrayerNotifications(
               id: allocateId(nid),
               title: `الصلاة الآن · ${prayerName}`,
               body: `حان الآن موعد أذان ${prayerName} في ${city.name} — اضغط لفتح مشغل الأذان والدعاء.`,
-              channelId: ANDROID_CHANNELS.SILENT_SPEECH,
+              channelId: ANDROID_CHANNELS.REMINDERS,
               smallIcon: 'ic_stat_yaqeen',
               iconColor: '#184534',
               schedule: { at: new Date(exactUtcMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -947,7 +966,7 @@ export async function scheduleAndroidPrayerNotifications(
           id: allocateDhikrId(nid),
           title: 'صلِّ على محمد ﷺ',
           body: phrase,
-          channelId: ANDROID_CHANNELS.SILENT_SPEECH,
+          channelId: ANDROID_CHANNELS.REMINDERS,
           smallIcon: 'ic_stat_yaqeen',
           iconColor: '#9A7B3E',
           schedule: { at: new Date(fireMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -956,7 +975,7 @@ export async function scheduleAndroidPrayerNotifications(
             tag: `yaqeen-salawat-${nid}`,
             kind: 'salawat',
             type: 'speech',
-            silentSpeech: true,
+            silentSpeech: false,
             isSpeech: true,
             playAdhan: false,
             label: 'صلِّ على محمد ﷺ',
@@ -981,7 +1000,7 @@ export async function scheduleAndroidPrayerNotifications(
           id: allocateDhikrId(nid),
           title: 'ذكر واستغفار وتسبيح',
           body: phrase,
-          channelId: ANDROID_CHANNELS.SILENT_SPEECH,
+          channelId: ANDROID_CHANNELS.REMINDERS,
           smallIcon: 'ic_stat_yaqeen',
           iconColor: '#184534',
           schedule: { at: new Date(fireMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -990,7 +1009,7 @@ export async function scheduleAndroidPrayerNotifications(
             tag: `yaqeen-istighfar-${nid}`,
             kind: 'istighfar',
             type: 'speech',
-            silentSpeech: true,
+            silentSpeech: false,
             isSpeech: true,
             playAdhan: false,
             label: 'ذكر واستغفار وتسبيح',
@@ -1007,7 +1026,7 @@ export async function scheduleAndroidPrayerNotifications(
       return 0;
     }
 
-    // 4) Schedule NEW batch first (with safe fallback if allowWhileIdle fails on restricted ROMs)
+    // 4) Schedule NEW batch first via OS AlarmManager (with safe fallbacks for restricted ROMs / icons)
     let fallbackUsed = exactAlarmStatus === 'denied';
     try {
       await LocalNotifications.schedule({ notifications: cappedSelected });
@@ -1017,7 +1036,13 @@ export async function scheduleAndroidPrayerNotifications(
         ...n,
         schedule: n.schedule?.at ? { at: n.schedule.at, allowWhileIdle: false } : n.schedule,
       }));
-      await LocalNotifications.schedule({ notifications: relaxed });
+      try {
+        await LocalNotifications.schedule({ notifications: relaxed });
+      } catch {
+        // Final fallback without custom smallIcon in case a ROM rejects the drawable name
+        const minimal = relaxed.map(({ smallIcon: _si, ...rest }) => rest);
+        await LocalNotifications.schedule({ notifications: minimal });
+      }
     }
 
     // 5) Safe Diff/Replace: ONLY cancel obsolete IDs AFTER the new schedule succeeded!
@@ -1110,13 +1135,13 @@ export async function sendNativeDiagnosticNotification(
       body =
         customBody?.trim() ||
         'سيعمل صوت الأذان تلقائياً — اضغط لفتح مشغل الأذان والدعاء.';
-      channelId = ANDROID_CHANNELS.SILENT_SPEECH;
+      channelId = ANDROID_CHANNELS.REMINDERS;
       extra = {
         nid,
         tag: `yaqeen-diag-adhan-${nid}`,
         kind: 'adhan',
         type: 'speech',
-        silentSpeech: true,
+        silentSpeech: false,
         isSpeech: true,
         label: isFajr ? 'أذان الفجر المبارك' : 'تجربة الأذان والدعاء',
         isFajr,
@@ -1148,14 +1173,14 @@ export async function sendNativeDiagnosticNotification(
       const salawatText = customBody?.trim() || SALAWAT_PHRASES[0];
       title = customTitle?.trim() || 'صلِّ على محمد ﷺ';
       body = salawatText;
-      channelId = ANDROID_CHANNELS.SILENT_SPEECH;
+      channelId = ANDROID_CHANNELS.REMINDERS;
       iconColor = '#9A7B3E';
       extra = {
         nid,
         tag: `yaqeen-diag-salawat-${nid}`,
         kind: 'salawat',
         type: 'speech',
-        silentSpeech: true,
+        silentSpeech: false,
         isSpeech: true,
         playAdhan: false,
         label: title,
@@ -1167,13 +1192,13 @@ export async function sendNativeDiagnosticNotification(
       const istText = customBody?.trim() || ISTIGHFAR_PHRASES[0];
       title = customTitle?.trim() || 'ذكر واستغفار وتسبيح';
       body = istText;
-      channelId = ANDROID_CHANNELS.SILENT_SPEECH;
+      channelId = ANDROID_CHANNELS.REMINDERS;
       extra = {
         nid,
         tag: `yaqeen-diag-istighfar-${nid}`,
         kind: 'istighfar',
         type: 'speech',
-        silentSpeech: true,
+        silentSpeech: false,
         isSpeech: true,
         playAdhan: false,
         label: title,
@@ -1184,13 +1209,13 @@ export async function sendNativeDiagnosticNotification(
       notifId = TEST_NOTIF_ID_NAFAHA;
       title = customTitle?.trim() || 'نفحات قرآنية';
       body = customBody?.trim() || 'أَلَا بِذِكْرِ اللَّهِ تَطْمَئِنُّ الْقُلُوبُ';
-      channelId = ANDROID_CHANNELS.SILENT_SPEECH;
+      channelId = ANDROID_CHANNELS.REMINDERS;
       extra = {
         nid,
         tag: `yaqeen-diag-nafaha-${nid}`,
         kind: 'nafaha',
         type: 'speech',
-        silentSpeech: true,
+        silentSpeech: false,
         isSpeech: true,
         playAdhan: false,
         label: title,
@@ -1199,36 +1224,47 @@ export async function sendNativeDiagnosticNotification(
       };
     } else {
       notifId = TEST_NOTIF_ID_GENERAL;
-      title = customTitle?.trim() || 'تنبيه تجريبي من يقين';
-      body = customBody?.trim() || 'الإشعارات والتنبيهات تعمل الآن بنجاح على جهازك.';
+      title = customTitle?.trim() || 'صلِّ على محمد ﷺ';
+      body = customBody?.trim() || SALAWAT_PHRASES[0];
       channelId = ANDROID_CHANNELS.REMINDERS;
       extra = {
         nid,
         tag: `yaqeen-diag-general-${nid}`,
-        kind: 'general',
+        kind: 'salawat',
         type: 'speech',
         isSpeech: true,
         playAdhan: false,
         label: title,
         text: body,
-        url: '/',
+        url: '/?kind=salawat',
       };
     }
 
-    await LocalNotifications.schedule({
-      notifications: [
-        {
-          id: notifId,
-          title,
-          body,
-          channelId,
-          smallIcon: 'ic_stat_yaqeen',
-          iconColor,
-          schedule: { at: fireAt, allowWhileIdle: true },
-          extra,
-        },
-      ],
-    });
+    const diagNotif: LocalNotificationSchema = {
+      id: notifId,
+      title,
+      body,
+      channelId,
+      smallIcon: 'ic_stat_yaqeen',
+      iconColor,
+      schedule: { at: fireAt, allowWhileIdle: true },
+      extra,
+    };
+
+    try {
+      await LocalNotifications.schedule({ notifications: [diagNotif] });
+    } catch {
+      try {
+        await LocalNotifications.schedule({
+          notifications: [{ ...diagNotif, schedule: { at: fireAt, allowWhileIdle: false } }],
+        });
+      } catch {
+        const { smallIcon: _si, ...minimal } = diagNotif;
+        await LocalNotifications.schedule({
+          notifications: [{ ...minimal, schedule: { at: fireAt, allowWhileIdle: false } }],
+        });
+      }
+    }
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -1389,13 +1425,17 @@ export function registerAndroidNotificationTapListener(
   let handle: { remove: () => Promise<void> } | null = null;
 
   void LocalNotifications.addListener('localNotificationActionPerformed', (event) => {
-    const parsed = parseNativeNotificationPayload(
-      event?.notification?.title,
-      event?.notification?.body,
-      event?.notification?.extra as Record<string, unknown> | undefined
-    );
-    if (!parsed) return;
-    onSpeechTap(parsed);
+    try {
+      const parsed = parseNativeNotificationPayload(
+        event?.notification?.title,
+        event?.notification?.body,
+        event?.notification?.extra as Record<string, unknown> | undefined
+      );
+      if (!parsed) return;
+      onSpeechTap(parsed);
+    } catch {
+      // never allow notification tap parsing errors to crash the app
+    }
   })
     .then((listener) => {
       if (disposed) {
@@ -1424,13 +1464,17 @@ export function registerAndroidNotificationReceivedListener(
   let handle: { remove: () => Promise<void> } | null = null;
 
   void LocalNotifications.addListener('localNotificationReceived', (notification) => {
-    const parsed = parseNativeNotificationPayload(
-      notification?.title,
-      notification?.body,
-      notification?.extra as Record<string, unknown> | undefined
-    );
-    if (!parsed) return;
-    onSpeechReceived(parsed);
+    try {
+      const parsed = parseNativeNotificationPayload(
+        notification?.title,
+        notification?.body,
+        notification?.extra as Record<string, unknown> | undefined
+      );
+      if (!parsed) return;
+      onSpeechReceived(parsed);
+    } catch {
+      // never allow notification receive errors to crash the app
+    }
   })
     .then((listener) => {
       if (disposed) {

@@ -1,22 +1,10 @@
 // Shared audio coordination, male-preferred Arabic speech synthesis, Hifz text normalization, and offline audio cache helpers
+import { YA_STOP_AUDIO_EVENT, audioController } from '../lib/audioController';
 
-export const YA_STOP_AUDIO_EVENT = 'yaqeen-stop-all-audio';
+export { YA_STOP_AUDIO_EVENT };
 
 export function stopAllAppAudio(exceptSource?: string): void {
-  try {
-    window.dispatchEvent(
-      new CustomEvent(YA_STOP_AUDIO_EVENT, { detail: { source: exceptSource || '' } })
-    );
-  } catch {
-    // ignore
-  }
-  try {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-  } catch {
-    // ignore
-  }
+  audioController.stopAll(exceptSource);
 }
 
 export function toAudioProxyUrl(rawUrl: string): string {

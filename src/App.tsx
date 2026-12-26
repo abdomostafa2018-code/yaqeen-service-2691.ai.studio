@@ -75,6 +75,7 @@ import {
   toAudioProxyUrl,
   YA_STOP_AUDIO_EVENT,
 } from './utils/audioSpeech';
+import { audioController } from './lib/audioController';
 import {
   getActivePushSubscription,
   isWebPushSupported,
@@ -470,9 +471,11 @@ export default function App() {
     }
 
     if (matchedVoice?.url && payload.prayer) {
+      audioController.stopAll('speech');
       const audio = new Audio(matchedVoice.url);
       audio.volume = Math.max(0.1, Math.min(1, liveSettings.adhanVolume));
       speechAudioRef.current = audio;
+      audioController.setElement('speech', audio);
       audio
         .play()
         .then(() => {
@@ -1183,6 +1186,20 @@ export default function App() {
   const adhanBlobRef = useRef<string | null>(null);
   const activeQuranBlobRef = useRef<string | null>(null);
   const surahPlaybackRef = useRef<{ rawUrl: string; candidates: string[]; idx: number } | null>(null);
+  const audioLoadTimeoutRef = useRef<number | null>(null);
+  const tawasheehLoadTimeoutRef = useRef<number | null>(null);
+  const radioLoadTimeoutRef = useRef<number | null>(null);
+  const radioAttemptIdRef = useRef(0);
+  const clearAudioTimeout = (ref: { current: number | null }) => {
+    if (ref.current !== null) {
+      window.clearTimeout(ref.current);
+      ref.current = null;
+    }
+  };
+  const abortAudioElement = (audio: HTMLAudioElement | null, timeoutRef?: { current: number | null }) => {
+    if (timeoutRef) clearAudioTimeout(timeoutRef);
+    audioController.abortElement(audio);
+  };
   const [adhanBannerTitle, setAdhanBannerTitle] = useState<string | null>(null);
   const [pushActive, setPushActive] = useState(false);
   const [pushBusy, setPushBusy] = useState(false);
@@ -1297,17 +1314,31 @@ export default function App() {
   useEffect(() => {
     if (!isCapacitorNative()) return;
     const runSchedule = () => {
-      void ensureYaqeenAndroidChannels().then(() =>
-        scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
-      );
+      try {
+        void ensureYaqeenAndroidChannels()
+          .then(() => scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId))
+          .catch(() => undefined);
+      } catch {
+        // ignore native scheduling errors to prevent startup/resume crash
+      }
       if (isAndroidNative()) {
-        void preloadAllAndroidAdhanAudio();
+        try {
+          void preloadAllAndroidAdhanAudio().catch(() => undefined);
+        } catch {
+          // ignore
+        }
       }
     };
     runSchedule();
     const removeResume = registerNativeResumeListener(runSchedule);
     const onOnline = () => {
-      if (isAndroidNative()) void preloadAllAndroidAdhanAudio();
+      if (isAndroidNative()) {
+        try {
+          void preloadAllAndroidAdhanAudio().catch(() => undefined);
+        } catch {
+          // ignore
+        }
+      }
     };
     window.addEventListener('online', onOnline);
     return () => {
@@ -1331,11 +1362,8 @@ export default function App() {
   }, [notifSettings]);
 
   const stopAdhanAudio = () => {
-    if (adhanAudioRef.current) {
-      adhanAudioRef.current.pause();
-      adhanAudioRef.current.currentTime = 0;
-    }
     adhanAttemptRef.current = null;
+    abortAudioElement(adhanAudioRef.current);
     setAdhanBannerTitle(null);
   };
 
@@ -1374,6 +1402,7 @@ export default function App() {
 
   const playAdhanByVoice = (voiceId: NotificationSettings['adhanVoiceId'], label: string) => {
     unlockAudioEngine();
+    stopAllAppAudio('adhan');
     stopAdhanAudio();
     const { voice, candidates } = buildAdhanCandidates(voiceId);
     const audio = adhanAudioRef.current;
@@ -2266,11 +2295,8 @@ export default function App() {
   }, [radioVolume, radioMuted]);
 
   const stopRadioPlayback = () => {
-    if (radioAudioRef.current) {
-      radioAudioRef.current.pause();
-      radioAudioRef.current.removeAttribute('src');
-      radioAudioRef.current.load();
-    }
+    radioAttemptIdRef.current += 1;
+    abortAudioElement(radioAudioRef.current, radioLoadTimeoutRef);
     setRadioStation(null);
     setRadioStatus('idle');
     setRadioErrorMsg(null);
@@ -2287,22 +2313,43 @@ export default function App() {
       );
       return;
     }
-    stopAllAppAudio('global-audio');
-    // Pause Quran reciter track so both don't overlap
-    if (audioRef.current && !audioRef.current.paused) {
-      audioRef.current.pause();
-      setIsAudioPlaying(false);
-    }
+    stopAllAppAudio('radio');
+    surahPlaybackRef.current = null;
+    ayahQueueRef.current = null;
+    tawasheehAttemptRef.current = null;
+    adhanAttemptRef.current = null;
+    abortAudioElement(audioRef.current, audioLoadTimeoutRef);
+    abortAudioElement(tawasheehAudioRef.current, tawasheehLoadTimeoutRef);
+    abortAudioElement(adhanAudioRef.current);
+    setIsAudioPlaying(false);
+    setIsAudioLoading(false);
+    setTawasheehPlaying(false);
+    setTawasheehLoading(false);
+    setAdhanBannerTitle(null);
+
+    const attemptId = ++radioAttemptIdRef.current;
+    abortAudioElement(audio, radioLoadTimeoutRef);
     radioStreamIdxRef.current = streamIdx;
     setRadioStation(station);
     setRadioStatus('loading');
     setRadioErrorMsg(null);
     const url = station.streams[streamIdx] ?? station.streams[0];
+    audio.preload = 'auto';
     audio.src = url;
     audio.volume = radioMuted ? 0 : radioVolume;
-    audio.load();
+    radioLoadTimeoutRef.current = window.setTimeout(() => {
+      if (radioAttemptIdRef.current !== attemptId) return;
+      if (streamIdx + 1 < station.streams.length) {
+        startRadioStream(station, streamIdx + 1);
+      } else {
+        abortAudioElement(audio, radioLoadTimeoutRef);
+        setRadioStatus('error');
+        setRadioErrorMsg('انتهت مهلة الاتصال بالبث المباشر — اضغط إعادة المحاولة.');
+      }
+    }, 6500);
     audio.play().catch((err) => {
-      if (err?.name === 'AbortError') return;
+      if (err?.name === 'AbortError' || radioAttemptIdRef.current !== attemptId) return;
+      clearAudioTimeout(radioLoadTimeoutRef);
       if (streamIdx + 1 < station.streams.length) {
         startRadioStream(station, streamIdx + 1);
       } else {
@@ -2377,11 +2424,16 @@ export default function App() {
       ayahText: ayah.text,
     });
 
+    stopAllAppAudio('global-audio');
+    abortAudioElement(audio, audioLoadTimeoutRef);
+    audio.preload = 'auto';
     audio.src = url;
-    audio.load();
     audio
       .play()
-      .then(() => setIsAudioPlaying(true))
+      .then(() => {
+        clearAudioTimeout(audioLoadTimeoutRef);
+        setIsAudioPlaying(true);
+      })
       .catch((err) => {
         if (err?.name === 'AbortError') return;
         if (!useProxy) {
@@ -2463,12 +2515,17 @@ export default function App() {
     };
     const onWaiting = () => setIsAudioLoading(true);
     const onPlaying = () => {
+      clearAudioTimeout(audioLoadTimeoutRef);
       setIsAudioLoading(false);
       setIsAudioPlaying(true);
       setAudioError(null);
     };
-    const onCanPlay = () => setIsAudioLoading(false);
+    const onCanPlay = () => {
+      clearAudioTimeout(audioLoadTimeoutRef);
+      setIsAudioLoading(false);
+    };
     const onPause = () => {
+      clearAudioTimeout(audioLoadTimeoutRef);
       setIsAudioPlaying(false);
       setIsAudioLoading(false);
     };
@@ -2516,6 +2573,8 @@ export default function App() {
     const audio = tawasheehAudioRef.current;
     if (!audio) return;
     stopAllAppAudio('tawasheeh');
+    tawasheehAttemptRef.current = null;
+    abortAudioElement(audio, tawasheehLoadTimeoutRef);
     if (playlist && playlist.length > 0) {
       setTawasheehQueue(playlist);
     }
@@ -2532,6 +2591,7 @@ export default function App() {
 
     const playCandidate = (startIdx: number) => {
       if (tawasheehAttemptRef.current !== attempt) return;
+      clearAudioTimeout(tawasheehLoadTimeoutRef);
       if (startIdx >= attempt.candidates.length) {
         setTawasheehPlaying(false);
         setTawasheehLoading(false);
@@ -2539,18 +2599,25 @@ export default function App() {
         return;
       }
       attempt.idx = startIdx;
+      abortAudioElement(audio, tawasheehLoadTimeoutRef);
       audio.preload = 'auto';
       audio.src = attempt.candidates[startIdx];
+      tawasheehLoadTimeoutRef.current = window.setTimeout(() => {
+        if (tawasheehAttemptRef.current !== attempt || attempt.idx !== startIdx) return;
+        playCandidate(startIdx + 1);
+      }, 6500);
       audio
         .play()
         .then(() => {
           if (tawasheehAttemptRef.current !== attempt) return;
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
           setTawasheehPlaying(true);
           setTawasheehLoading(false);
           setTawasheehError(null);
         })
         .catch((err) => {
           if (err?.name === 'AbortError' || tawasheehAttemptRef.current !== attempt) return;
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
           playCandidate(startIdx + 1);
         });
     };
@@ -2638,11 +2705,7 @@ export default function App() {
 
   const handleCloseTawasheeh = () => {
     tawasheehAttemptRef.current = null;
-    if (tawasheehAudioRef.current) {
-      tawasheehAudioRef.current.pause();
-      tawasheehAudioRef.current.removeAttribute('src');
-      tawasheehAudioRef.current.load();
-    }
+    abortAudioElement(tawasheehAudioRef.current, tawasheehLoadTimeoutRef);
     revokeTawasheehBlob();
     setTawasheehPlaying(false);
     setTawasheehLoading(false);
@@ -2680,33 +2743,110 @@ export default function App() {
   }, [tawasheehTrack, tawasheehPlaying]);
 
   useEffect(() => {
+    audioController.register('global-audio', {
+      element: audioRef.current,
+      onStop: () => {
+        surahPlaybackRef.current = null;
+        ayahQueueRef.current = null;
+        clearAudioTimeout(audioLoadTimeoutRef);
+        setIsAudioPlaying(false);
+        setIsAudioLoading(false);
+      },
+    });
+    audioController.register('radio', {
+      element: radioAudioRef.current,
+      onStop: () => {
+        radioAttemptIdRef.current += 1;
+        clearAudioTimeout(radioLoadTimeoutRef);
+        setRadioStatus('idle');
+      },
+    });
+    audioController.register('tawasheeh', {
+      element: tawasheehAudioRef.current,
+      onStop: () => {
+        tawasheehAttemptRef.current = null;
+        clearAudioTimeout(tawasheehLoadTimeoutRef);
+        setTawasheehPlaying(false);
+        setTawasheehLoading(false);
+      },
+    });
+    audioController.register('adhan', {
+      element: adhanAudioRef.current,
+      onStop: () => {
+        adhanAttemptRef.current = null;
+        setAdhanBannerTitle(null);
+      },
+    });
+    audioController.register('speech', {
+      element: speechAudioRef.current,
+      onStop: () => {
+        if (speechAudioRef.current) {
+          audioController.abortElement(speechAudioRef.current);
+          speechAudioRef.current = null;
+        }
+      },
+    });
+
     const onStopOtherAudio = (e: Event) => {
       const source = (e as CustomEvent<{ source?: string }>).detail?.source;
-      if (source !== 'global-audio' && audioRef.current && !audioRef.current.paused) {
-        audioRef.current.pause();
+      if (source !== 'global-audio') {
+        surahPlaybackRef.current = null;
+        ayahQueueRef.current = null;
+        abortAudioElement(audioRef.current, audioLoadTimeoutRef);
         setIsAudioPlaying(false);
+        setIsAudioLoading(false);
       }
-      if (source !== 'radio' && radioAudioRef.current && !radioAudioRef.current.paused) {
-        radioAudioRef.current.pause();
+      if (source !== 'radio') {
+        radioAttemptIdRef.current += 1;
+        abortAudioElement(radioAudioRef.current, radioLoadTimeoutRef);
         setRadioStatus('idle');
       }
-      if (source !== 'tawasheeh' && tawasheehAudioRef.current && !tawasheehAudioRef.current.paused) {
-        tawasheehAudioRef.current.pause();
+      if (source !== 'tawasheeh') {
+        tawasheehAttemptRef.current = null;
+        abortAudioElement(tawasheehAudioRef.current, tawasheehLoadTimeoutRef);
         setTawasheehPlaying(false);
+        setTawasheehLoading(false);
+      }
+      if (source !== 'adhan') {
+        adhanAttemptRef.current = null;
+        abortAudioElement(adhanAudioRef.current);
+        setAdhanBannerTitle(null);
+      }
+      if (source !== 'speech' && speechAudioRef.current) {
+        abortAudioElement(speechAudioRef.current);
+        speechAudioRef.current = null;
       }
     };
     window.addEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
-    return () => window.removeEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
+    return () => {
+      window.removeEventListener(YA_STOP_AUDIO_EVENT, onStopOtherAudio);
+      audioController.unregister('global-audio');
+      audioController.unregister('radio');
+      audioController.unregister('tawasheeh');
+      audioController.unregister('adhan');
+      audioController.unregister('speech');
+      clearAudioTimeout(audioLoadTimeoutRef);
+      clearAudioTimeout(tawasheehLoadTimeoutRef);
+      clearAudioTimeout(radioLoadTimeoutRef);
+    };
   }, []);
 
   const handlePlayTrack = (reciter: ReciterInfo, surahNumber: number, surahName: string) => {
     stopAllAppAudio('global-audio');
-    // Pause live radio if playing
-    if (radioAudioRef.current && !radioAudioRef.current.paused) {
-      radioAudioRef.current.pause();
-      setRadioStatus('idle');
-    }
+    surahPlaybackRef.current = null;
     ayahQueueRef.current = null;
+    radioAttemptIdRef.current += 1;
+    tawasheehAttemptRef.current = null;
+    adhanAttemptRef.current = null;
+    abortAudioElement(radioAudioRef.current, radioLoadTimeoutRef);
+    abortAudioElement(tawasheehAudioRef.current, tawasheehLoadTimeoutRef);
+    abortAudioElement(adhanAudioRef.current);
+    abortAudioElement(audioRef.current, audioLoadTimeoutRef);
+    setRadioStatus('idle');
+    setTawasheehPlaying(false);
+    setTawasheehLoading(false);
+    setAdhanBannerTitle(null);
+
     const rawUrl = buildSurahAudioUrl(reciter, surahNumber);
     const paddedSurah = String(resolveRealSurahNumber(surahNumber)).padStart(3, '0');
     const isObada = reciter.id === 'muhammad-obada' || rawUrl.includes('mohammed-abada');
@@ -2751,6 +2891,7 @@ export default function App() {
 
     const tryCandidate = (startIdx: number) => {
       if (surahPlaybackRef.current !== playbackState) return;
+      clearAudioTimeout(audioLoadTimeoutRef);
       if (startIdx >= playbackState.candidates.length) {
         setIsAudioPlaying(false);
         setIsAudioLoading(false);
@@ -2758,17 +2899,25 @@ export default function App() {
         return;
       }
       playbackState.idx = startIdx;
+      abortAudioElement(audio, audioLoadTimeoutRef);
       audio.preload = 'auto';
       audio.src = playbackState.candidates[startIdx];
+      audioLoadTimeoutRef.current = window.setTimeout(() => {
+        if (surahPlaybackRef.current !== playbackState || playbackState.idx !== startIdx) return;
+        tryCandidate(startIdx + 1);
+      }, 6500);
       audio
         .play()
         .then(() => {
           if (surahPlaybackRef.current !== playbackState) return;
+          clearAudioTimeout(audioLoadTimeoutRef);
           setIsAudioPlaying(true);
+          setIsAudioLoading(false);
           setAudioError(null);
         })
         .catch((err) => {
           if (err?.name === 'AbortError' || surahPlaybackRef.current !== playbackState) return;
+          clearAudioTimeout(audioLoadTimeoutRef);
           tryCandidate(startIdx + 1);
         });
     };
@@ -3022,8 +3171,11 @@ export default function App() {
         setDailyWelcomeOpen(false);
         return true;
       }
-      if (s.route !== 'home' || routeHistoryRef.current.length > 0) {
-        s.handleGoBack();
+      if (s.route !== 'home') {
+        setRouteHistory([]);
+        setRoute('home');
+        setMobileMenuOpen(false);
+        requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: 'auto' }));
         return true;
       }
       return false;
@@ -3063,6 +3215,7 @@ export default function App() {
         ref={radioAudioRef}
         preload="none"
         onPlaying={() => {
+          clearAudioTimeout(radioLoadTimeoutRef);
           setRadioStatus('playing');
           setRadioErrorMsg(null);
         }}
@@ -3071,9 +3224,11 @@ export default function App() {
           if (radioStation) setRadioStatus('loading');
         }}
         onCanPlay={() => {
+          clearAudioTimeout(radioLoadTimeoutRef);
           if (radioAudioRef.current && !radioAudioRef.current.paused) setRadioStatus('playing');
         }}
         onError={() => {
+          clearAudioTimeout(radioLoadTimeoutRef);
           if (!radioStation) return;
           const nextIdx = radioStreamIdxRef.current + 1;
           if (nextIdx < radioStation.streams.length) {
@@ -3089,13 +3244,20 @@ export default function App() {
         ref={tawasheehAudioRef}
         preload="none"
         onPlaying={() => {
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
           setTawasheehPlaying(true);
           setTawasheehLoading(false);
           setTawasheehError(null);
         }}
-        onPause={() => setTawasheehPlaying(false)}
+        onPause={() => {
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
+          setTawasheehPlaying(false);
+        }}
         onWaiting={() => setTawasheehLoading(true)}
-        onCanPlay={() => setTawasheehLoading(false)}
+        onCanPlay={() => {
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
+          setTawasheehLoading(false);
+        }}
         onTimeUpdate={(e) => setTawasheehCurrentTime(e.currentTarget.currentTime || 0)}
         onLoadedMetadata={(e) => {
           if (Number.isFinite(e.currentTarget.duration) && e.currentTarget.duration > 0) {
@@ -3111,6 +3273,7 @@ export default function App() {
           }
         }}
         onError={() => {
+          clearAudioTimeout(tawasheehLoadTimeoutRef);
           const attempt = tawasheehAttemptRef.current;
           const audio = tawasheehAudioRef.current;
           if (!attempt || !audio) return;
@@ -4398,15 +4561,16 @@ export default function App() {
           void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestAdhan={(voiceId) => {
+          stopAllAppAudio('adhan');
           stopAdhanAudio();
-          if (audioRef.current && !audioRef.current.paused) {
-            audioRef.current.pause();
-            setIsAudioPlaying(false);
-          }
-          if (radioAudioRef.current && !radioAudioRef.current.paused) {
-            radioAudioRef.current.pause();
-            setRadioStatus('idle');
-          }
+          abortAudioElement(audioRef.current, audioLoadTimeoutRef);
+          abortAudioElement(radioAudioRef.current, radioLoadTimeoutRef);
+          abortAudioElement(tawasheehAudioRef.current, tawasheehLoadTimeoutRef);
+          setIsAudioPlaying(false);
+          setIsAudioLoading(false);
+          setRadioStatus('idle');
+          setTawasheehPlaying(false);
+          setTawasheehLoading(false);
           setNotifOpen(false);
           setAdhanVideo({
             open: true,
@@ -4432,9 +4596,18 @@ export default function App() {
         onEnableBackgroundPush={() => {
           void handleEnableBackgroundPush();
         }}
-        onRescheduleNativePrayers={() =>
-          scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId)
-        }
+        onRescheduleNativePrayers={async () => {
+          try {
+            return await scheduleAndroidPrayerNotifications(
+              notifSettings,
+              selectedCity,
+              methodId,
+              { requestPermissionIfNeeded: true }
+            );
+          } catch {
+            return 0;
+          }
+        }}
         onCheckUpdate={() => {
           try {
             window.dispatchEvent(new CustomEvent('yaqeen-check-update'));

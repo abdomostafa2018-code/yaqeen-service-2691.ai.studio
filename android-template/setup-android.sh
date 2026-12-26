@@ -128,8 +128,124 @@ cat > android/app/src/main/res/values/ic_launcher_background.xml <<'EOF'
 </resources>
 EOF
 
-# 7) Sync web assets & plugins
-echo "[6/6] Running npx cap sync android..."
+# 7) Install native Yaqeen notification channel helper, boot receiver, and patch MainActivity + AndroidManifest.xml
+echo "[6/7] Configuring native Android notification channels & receivers..."
+NATIVE_JAVA_DIR="android/app/src/main/java/studio/yaqeen/app"
+mkdir -p "$NATIVE_JAVA_DIR"
+if [ -d "android-template/java/studio/yaqeen/app" ]; then
+  cp android-template/java/studio/yaqeen/app/*.java "$NATIVE_JAVA_DIR/"
+fi
+
+MAIN_ACTIVITY="$NATIVE_JAVA_DIR/MainActivity.java"
+cat > "$MAIN_ACTIVITY" <<'EOF'
+package studio.yaqeen.app;
+
+import android.os.Bundle;
+import com.getcapacitor.BridgeActivity;
+
+public class MainActivity extends BridgeActivity {
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        try {
+            YaqeenNotificationChannels.ensureAll(this);
+        } catch (Throwable ignored) {
+            // Never crash app startup if a custom ROM rejects a channel update
+        }
+    }
+}
+EOF
+
+if [ -f "android/app/src/main/AndroidManifest.xml" ]; then
+  node <<'EOF'
+const fs = require('fs');
+const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+let xml = fs.readFileSync(manifestPath, 'utf8');
+
+const permissions = [
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+  'android.permission.POST_NOTIFICATIONS',
+  'android.permission.SCHEDULE_EXACT_ALARM',
+  'android.permission.USE_EXACT_ALARM',
+  'android.permission.RECEIVE_BOOT_COMPLETED',
+  'android.permission.WAKE_LOCK',
+  'android.permission.FOREGROUND_SERVICE',
+  'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+  'android.permission.VIBRATE',
+  'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+];
+
+const missingPerms = permissions
+  .filter((p) => !xml.includes(`android:name="${p}"`))
+  .map((p) => `    <uses-permission android:name="${p}" />`);
+
+if (missingPerms.length > 0) {
+  xml = xml.replace('</manifest>', `${missingPerms.join('\n')}\n</manifest>`);
+}
+
+xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {
+  let next = attrs;
+  if (!/android:usesCleartextTraffic=/.test(next)) {
+    next += '\n        android:usesCleartextTraffic="false"';
+  } else {
+    next = next.replace(/android:usesCleartextTraffic="[^"]*"/, 'android:usesCleartextTraffic="false"');
+  }
+  if (!/android:supportsRtl=/.test(next)) {
+    next += '\n        android:supportsRtl="true"';
+  }
+  if (!/android:allowBackup=/.test(next)) {
+    next += '\n        android:allowBackup="true"';
+  }
+  return `<application${next}>`;
+});
+
+const metaEntries = [
+  {
+    name: 'com.google.firebase.messaging.default_notification_icon',
+    attr: 'android:resource="@drawable/ic_stat_yaqeen"',
+  },
+  {
+    name: 'com.google.firebase.messaging.default_notification_color',
+    attr: 'android:resource="@color/yaqeen_green"',
+  },
+  {
+    name: 'com.google.firebase.messaging.default_notification_channel_id',
+    attr: 'android:value="yaqeen_reminders_v1"',
+  },
+];
+
+const missingMeta = metaEntries
+  .filter((m) => !xml.includes(`android:name="${m.name}"`))
+  .map((m) => `        <meta-data\n            android:name="${m.name}"\n            ${m.attr} />`);
+
+if (missingMeta.length > 0) {
+  xml = xml.replace('</application>', `${missingMeta.join('\n')}\n    </application>`);
+}
+
+if (!xml.includes('android:name=".YaqeenChannelReceiver"')) {
+  const receiverBlock = `        <receiver
+            android:name=".YaqeenChannelReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>`;
+  xml = xml.replace('</application>', `${receiverBlock}\n    </application>`);
+}
+
+fs.writeFileSync(manifestPath, xml, 'utf8');
+console.log('      Merged native permissions, metadata, and YaqeenChannelReceiver into AndroidManifest.xml');
+EOF
+fi
+
+# 8) Sync web assets & plugins
+echo "[7/7] Running npx cap sync android..."
 CI=true npx --no-install cap sync android
 
 # Verify Android SDK hint when running in CI with ANDROID_HOME
@@ -139,9 +255,7 @@ fi
 
 echo ""
 echo "=== Setup Complete ==="
-echo "Next manual step:"
-echo "  Merge permissions & <meta-data> from android-template/AndroidManifest.additions.xml"
-echo "  into android/app/src/main/AndroidManifest.xml"
+echo "Native notification channels (yaqeen_reminders_v1), boot receiver, permissions, and metadata are merged automatically."
 echo ""
 echo "Release APK / AAB commands:"
 echo "  1) Create signing keystore (once, keep it SAFE & private):"

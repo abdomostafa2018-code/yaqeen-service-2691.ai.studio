@@ -51,6 +51,24 @@
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="yaqeen_reminders_v1" />
 
+      Register the native channel-bootstrap receiver inside <application>:
+        <receiver
+            android:name=".YaqeenChannelReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+      Note: @capacitor/local-notifications automatically merges its own AlarmManager
+      receivers (TimedNotificationPublisher, NotificationDismissReceiver, and
+      LocalNotificationRestoreReceiver) into the final AndroidManifest.xml via Gradle.
+
       Optional MediaSession foreground service declaration (if adding a native MediaSession plugin):
         <service
             android:name=".MediaPlaybackService"

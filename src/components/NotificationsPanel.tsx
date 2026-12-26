@@ -129,9 +129,7 @@ export function NotificationsPanel({
     sendAdhanTest,
     sendPrePrayerTest,
     rescheduleLocalPrayers,
-    openNotificationSettings,
     openExactAlarmSettings,
-    openBatterySettings,
   } = useAppNotifications({
     isOpen,
     settings,
@@ -342,29 +340,13 @@ export function NotificationsPanel({
                   </div>
 
                   {androidNative && (
-                    <div className="grid grid-cols-3 gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => void openNotificationSettings()}
-                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
-                      >
-                        إعدادات الإشعارات
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void openExactAlarmSettings()}
-                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
-                      >
-                        المنبهات الدقيقة
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void openBatterySettings()}
-                        className="py-2 px-1.5 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
-                      >
-                        إعدادات البطارية
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void openExactAlarmSettings()}
+                      className="w-full py-2 px-3 rounded-xl bg-black/20 hover:bg-black/30 border border-white/15 text-white text-[11px] font-medium transition-colors"
+                    >
+                      المنبهات الدقيقة
+                    </button>
                   )}
 
                   {diagNotice && (
