@@ -1,0 +1,321 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Unified Yaqeen brand tokens sampled from the new official logo */
+:root {
+  --yaqeen-logo-cream: #F5F1E6;
+  --yaqeen-logo-cream-soft: #FBF8F1;
+  --yaqeen-logo-green: #184534;
+  --yaqeen-logo-mark: #084331;
+  --yaqeen-logo-gold: #D1BC94;
+  --yaqeen-logo-gold-strong: #9A7D43;
+  --yaqeen-card-bg: #FBF8F1;
+  --yaqeen-card-surface: #FFFFFF;
+  --yaqeen-card-border: rgba(24, 69, 52, 0.22);
+  --yaqeen-card-badge-bg: #184534;
+  --yaqeen-card-badge-text: #F5F1E6;
+  --yaqeen-card-text: #0F2B20;
+  --yaqeen-card-muted: #4A5952;
+}
+
+.dark {
+  --yaqeen-card-bg: #0B2118;
+  --yaqeen-card-surface: #123125;
+  --yaqeen-card-border: rgba(209, 188, 148, 0.36);
+  --yaqeen-card-badge-bg: #D1BC94;
+  --yaqeen-card-badge-text: #0F241B;
+  --yaqeen-card-text: #F5F1E6;
+  --yaqeen-card-muted: #C4D0C9;
+}
+
+@layer base {
+  html {
+    font-family: 'IBM Plex Sans Arabic', system-ui, -apple-system, sans-serif;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  input,
+  textarea,
+  select,
+  [contenteditable="true"] {
+    -webkit-user-select: text;
+    user-select: text;
+    -webkit-touch-callout: default;
+  }
+}
+
+.font-quran {
+  font-family: 'Amiri Quran', 'Amiri', serif;
+  line-height: 2.55;
+  word-spacing: 0.08em;
+}
+
+.font-editorial {
+  font-family: 'Amiri', serif;
+}
+
+.font-ui {
+  font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes gentleFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: gentleFadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes rainDrop {
+  0% {
+    transform: translateY(-20px) translateX(0);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.55;
+  }
+  85% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translateY(340px) translateX(-18px);
+    opacity: 0;
+  }
+}
+
+.rain-streak {
+  position: absolute;
+  top: -20px;
+  width: 1px;
+  background: linear-gradient(to bottom, transparent, rgba(210, 232, 245, 0.65), transparent);
+  animation: rainDrop linear infinite;
+  pointer-events: none;
+}
+
+/* Custom subtle scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(20, 83, 60, 0.22);
+  border-radius: 999px;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(167, 210, 192, 0.22);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(20, 83, 60, 0.4);
+}
+
+@keyframes adhanKenBurns {
+  0% {
+    transform: scale(1.0) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.12) translate3d(-1.5%, -1%, 0);
+  }
+  100% {
+    transform: scale(1.02) translate3d(1%, 0.5%, 0);
+  }
+}
+
+.animate-adhan-ken-burns {
+  animation: adhanKenBurns 22s ease-in-out infinite alternate;
+  will-change: transform;
+}
+
+@keyframes goldenFloat {
+  0% {
+    transform: translateY(0) scale(0.8);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.7;
+  }
+  80% {
+    opacity: 0.5;
+  }
+  100% {
+    transform: translateY(-110px) scale(1.15);
+    opacity: 0;
+  }
+}
+
+.animate-golden-float {
+  animation: goldenFloat linear infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-in,
+  .rain-streak,
+  .animate-adhan-ken-burns,
+  .animate-golden-float {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   iPhone-only Safari & Home Screen Standalone / Fullscreen compatibility.
+   Strictly scoped under .is-iphone so Android remains completely unchanged.
+   ========================================================================== */
+html.is-iphone {
+  direction: rtl;
+  -webkit-text-size-adjust: 100%;
+  background-color: #F8F6F1;
+}
+
+html.is-iphone.dark {
+  background-color: #0B110F;
+}
+
+html.is-iphone body {
+  direction: rtl;
+  overflow-x: clip;
+  -webkit-overflow-scrolling: touch;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+html.is-iphone input,
+html.is-iphone textarea,
+html.is-iphone select {
+  font-size: max(16px, 1em);
+}
+
+html.is-iphone .yaqeen-splash {
+  min-height: 100dvh;
+  padding-top: max(1.5rem, env(safe-area-inset-top));
+  padding-bottom: max(1.5rem, env(safe-area-inset-bottom));
+  padding-left: max(1.25rem, env(safe-area-inset-left));
+  padding-right: max(1.25rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-header {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+html.is-iphone .yaqeen-header-inner {
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  min-width: 0;
+}
+
+html.is-iphone .yaqeen-header-brand {
+  gap: 0.25rem;
+  min-width: 0;
+}
+
+html.is-iphone .yaqeen-header-logo-wrap {
+  width: 2rem;
+  height: 1.75rem;
+}
+
+html.is-iphone .yaqeen-header-logo-wrap img {
+  width: 2rem;
+  height: 2rem;
+}
+
+html.is-iphone .yaqeen-header-wordmark {
+  font-size: 0.875rem;
+  line-height: 1.1;
+}
+
+html.is-iphone .yaqeen-header-actions {
+  gap: 0.2rem;
+}
+
+html.is-iphone .yaqeen-header-actions > button {
+  width: 1.9rem;
+  height: 1.9rem;
+  min-width: 1.9rem;
+  padding-inline: 0;
+}
+
+html.is-iphone .yaqeen-sticky-back {
+  top: calc(env(safe-area-inset-top) + 74px);
+}
+
+html.is-iphone .yaqeen-main {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-bottom-notice {
+  margin-bottom: calc(2rem + env(safe-area-inset-bottom));
+}
+
+html.is-iphone .yaqeen-bottom-bar {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+html.is-iphone .yaqeen-notif-drawer {
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+html.is-iphone-standalone .yaqeen-header-inner {
+  gap: 0.5rem;
+  padding-inline: 0.75rem;
+}
+
+html.is-iphone-standalone .yaqeen-header-actions > button {
+  width: 2.05rem;
+  height: 2.05rem;
+  min-width: 2.05rem;
+}
+
+html.is-iphone-standalone .overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Android Capacitor Native WebView — keep header clear of StatusBar and respect system bars */
+html.is-capacitor-android body {
+  direction: rtl;
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html.is-capacitor-android .yaqeen-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+html.is-capacitor-android .yaqeen-notif-drawer {
+  height: 100dvh;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+html.is-capacitor-android .yaqeen-bottom-bar {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}

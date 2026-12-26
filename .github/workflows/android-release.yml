@@ -1,0 +1,441 @@
+name: Android Release Build (Yaqeen)
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'Build mode: all (Debug + Signed Release APK/AAB) or debug-only'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - debug-only
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+    paths-ignore:
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build Release APK & AAB (studio.yaqeen.app)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_ROOT"
+
+          SDKMANAGER=""
+          for candidate in \
+            "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            $(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null || true); do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "cmdline-tools not found — downloading official Android commandlinetools..."
+            CMDLINE_ZIP="$RUNNER_TEMP/commandlinetools-linux.zip"
+            CMDLINE_TMP="$RUNNER_TEMP/cmdline-tools-extract"
+            curl -fsSL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o "$CMDLINE_ZIP"
+            rm -rf "$CMDLINE_TMP" "$SDK_ROOT/cmdline-tools/latest"
+            mkdir -p "$CMDLINE_TMP" "$SDK_ROOT/cmdline-tools"
+            unzip -q "$CMDLINE_ZIP" -d "$CMDLINE_TMP"
+            mv "$CMDLINE_TMP/cmdline-tools" "$SDK_ROOT/cmdline-tools/latest"
+            rm -rf "$CMDLINE_ZIP" "$CMDLINE_TMP"
+            SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          fi
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/platform-tools" >> "$GITHUB_PATH"
+
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null
+          set -o pipefail
+
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "platforms;android-34" \
+            "build-tools;35.0.0" \
+            "build-tools;34.0.0"
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci || npm ci --legacy-peer-deps || npm install --no-audit --no-fund --legacy-peer-deps
+          else
+            echo "::notice::package-lock.json not found; falling back to npm install --legacy-peer-deps."
+            npm install --no-audit --no-fund --legacy-peer-deps
+          fi
+
+      - name: Build production web bundle (npm run build)
+        run: npm run build
+
+      - name: Verify Service Worker parity & syntax (pre-sync)
+        run: |
+          test -f public/sw-notifications.js
+          test -f dist/sw-notifications.js
+          cmp -s public/sw-notifications.js dist/sw-notifications.js
+          node --check public/sw-notifications.js
+          node --check dist/sw-notifications.js
+          echo "Verified: public/sw-notifications.js == dist/sw-notifications.js"
+
+      - name: Run Capacitor Android setup script
+        shell: bash
+        env:
+          CI: 'true'
+          SKIP_BUILD: '1'
+          KEEP_CAP_JSON: '1'
+        run: |
+          set -euo pipefail
+          chmod +x android-template/setup-android.sh
+          bash android-template/setup-android.sh
+          test -d android/app/src/main
+          test -x android/gradlew
+
+      - name: Merge AndroidManifest.additions.xml into AndroidManifest.xml
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+          const manifestPath = 'android/app/src/main/AndroidManifest.xml';
+          if (!fs.existsSync(manifestPath)) {
+            throw new Error(`Missing ${manifestPath}`);
+          }
+          let xml = fs.readFileSync(manifestPath, 'utf8');
+
+          const permissions = [
+            'android.permission.INTERNET',
+            'android.permission.ACCESS_NETWORK_STATE',
+            'android.permission.POST_NOTIFICATIONS',
+            'android.permission.SCHEDULE_EXACT_ALARM',
+            'android.permission.USE_EXACT_ALARM',
+            'android.permission.RECEIVE_BOOT_COMPLETED',
+            'android.permission.WAKE_LOCK',
+            'android.permission.FOREGROUND_SERVICE',
+            'android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK',
+            'android.permission.VIBRATE',
+            'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+          ];
+
+          const missingPerms = permissions
+            .filter((p) => !xml.includes(`android:name="${p}"`))
+            .map((p) => `    <uses-permission android:name="${p}" />`);
+
+          if (missingPerms.length > 0) {
+            xml = xml.replace('</manifest>', `${missingPerms.join('\n')}\n</manifest>`);
+          }
+
+          xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {
+            let next = attrs;
+            if (!/android:usesCleartextTraffic=/.test(next)) {
+              next += '\n        android:usesCleartextTraffic="false"';
+            } else {
+              next = next.replace(/android:usesCleartextTraffic="[^"]*"/, 'android:usesCleartextTraffic="false"');
+            }
+            if (!/android:supportsRtl=/.test(next)) {
+              next += '\n        android:supportsRtl="true"';
+            }
+            if (!/android:allowBackup=/.test(next)) {
+              next += '\n        android:allowBackup="true"';
+            }
+            return `<application${next}>`;
+          });
+
+          const metaEntries = [
+            {
+              name: 'com.google.firebase.messaging.default_notification_icon',
+              attr: 'android:resource="@drawable/ic_stat_yaqeen"',
+            },
+            {
+              name: 'com.google.firebase.messaging.default_notification_color',
+              attr: 'android:resource="@color/yaqeen_green"',
+            },
+            {
+              name: 'com.google.firebase.messaging.default_notification_channel_id',
+              attr: 'android:value="yaqeen_reminders_v1"',
+            },
+          ];
+
+          const missingMeta = metaEntries
+            .filter((m) => !xml.includes(`android:name="${m.name}"`))
+            .map((m) => `        <meta-data\n            android:name="${m.name}"\n            ${m.attr} />`);
+
+          if (missingMeta.length > 0) {
+            xml = xml.replace('</application>', `${missingMeta.join('\n')}\n    </application>`);
+          }
+
+          fs.writeFileSync(manifestPath, xml, 'utf8');
+          console.log('Merged permissions, application flags, and notification metadata into AndroidManifest.xml');
+          EOF
+
+      - name: Sync Capacitor Android project (npx cap sync android)
+        run: npx cap sync android
+
+      - name: Verify Service Worker parity (public, dist, and Android assets)
+        run: |
+          cmp -s public/sw-notifications.js dist/sw-notifications.js
+          if [ -f android/app/src/main/assets/public/sw-notifications.js ]; then
+            cmp -s public/sw-notifications.js android/app/src/main/assets/public/sw-notifications.js
+            echo "Verified: public == dist == android/app/src/main/assets/public sw-notifications.js"
+          else
+            echo "::error::Missing android/app/src/main/assets/public/sw-notifications.js after cap sync"
+            exit 1
+          fi
+
+      - name: Build Debug APK (quick testing only)
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug
+
+      - name: Stage Debug APK artifact
+        run: |
+          set -euo pipefail
+          mkdir -p debug-artifacts
+          DEBUG_APK_SRC=$(find android/app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1 || true)
+          if [ -z "$DEBUG_APK_SRC" ]; then
+            echo "::error::Debug APK was not produced."
+            exit 1
+          fi
+          cp "$DEBUG_APK_SRC" debug-artifacts/yaqeen-debug.apk
+          ls -lh debug-artifacts/
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaqeen-android-debug-apk
+          path: debug-artifacts/yaqeen-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Prepare Keystore signing (mandatory for Release)
+        id: signing
+        if: ${{ inputs.build_mode != 'debug-only' }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "${ANDROID_KEYSTORE_PASSWORD:-}" ] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "${ANDROID_KEY_ALIAS:-}" ] && MISSING+=("ANDROID_KEY_ALIAS")
+          [ -z "${ANDROID_KEY_PASSWORD:-}" ] && MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if [ "${#MISSING[@]}" -gt 0 ]; then
+            echo "::error::Release signing is mandatory for Google Play production builds, but missing GitHub Secret(s): ${MISSING[*]}. Add all four secrets or choose debug-only."
+            exit 1
+          fi
+
+          KEYSTORE_FILE="$RUNNER_TEMP/yaqeen-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+          test -s "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" >/dev/null 2>&1
+
+          cat > "$RUNNER_TEMP/yaqeen-signing.init.gradle" <<'EOF'
+          allprojects {
+            afterEvaluate { project ->
+              if (project.name == 'app' && project.plugins.hasPlugin('com.android.application')) {
+                def ksPath = System.getenv('YAQEEN_KEYSTORE_PATH')
+                def ksPass = System.getenv('YAQEEN_KEYSTORE_PASSWORD')
+                def kAlias = System.getenv('YAQEEN_KEY_ALIAS')
+                def kPass = System.getenv('YAQEEN_KEY_PASSWORD')
+                if (!ksPath || !ksPass || !kAlias || !kPass) {
+                  throw new GradleException('Missing required release signing environment variables.')
+                }
+                def androidExt = project.extensions.getByName('android')
+                def releaseSigning = androidExt.signingConfigs.maybeCreate('release')
+                releaseSigning.storeFile = project.file(ksPath)
+                releaseSigning.storePassword = ksPass
+                releaseSigning.keyAlias = kAlias
+                releaseSigning.keyPassword = kPass
+                androidExt.buildTypes.getByName('release').signingConfig = releaseSigning
+              }
+            }
+          }
+          EOF
+
+          echo "keystore_path=$KEYSTORE_FILE" >> "$GITHUB_OUTPUT"
+          echo "init_script=$RUNNER_TEMP/yaqeen-signing.init.gradle" >> "$GITHUB_OUTPUT"
+
+      - name: Build signed Release APK & AAB
+        if: ${{ inputs.build_mode != 'debug-only' }}
+        working-directory: android
+        env:
+          YAQEEN_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          YAQEEN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          YAQEEN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          YAQEEN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon -I "${{ steps.signing.outputs.init_script }}" assembleRelease bundleRelease
+
+      - name: Align, sign, and verify Release APK & AAB
+        if: ${{ inputs.build_mode != 'debug-only' }}
+        env:
+          YAQEEN_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          YAQEEN_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          YAQEEN_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          YAQEEN_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-artifacts
+          APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1 || true)
+          if [ -z "$APK_SRC" ]; then
+            echo "::error::Release APK was not produced."
+            exit 1
+          fi
+          if [ -z "$AAB_SRC" ]; then
+            echo "::error::Release AAB was not produced."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS_DIR=""
+          for candidate in \
+            "$SDK_ROOT/build-tools/35.0.0" \
+            "$SDK_ROOT/build-tools/34.0.0" \
+            $(ls -1d "$SDK_ROOT/build-tools/"* 2>/dev/null | sort -V -r || true); do
+            if [ -x "$candidate/zipalign" ] && [ -x "$candidate/apksigner" ]; then
+              BUILD_TOOLS_DIR="$candidate"
+              break
+            fi
+          done
+          if [ -z "$BUILD_TOOLS_DIR" ]; then
+            echo "::error::Could not locate zipalign and apksigner in $SDK_ROOT/build-tools."
+            exit 1
+          fi
+
+          ZIPALIGN="$BUILD_TOOLS_DIR/zipalign"
+          APKSIGNER="$BUILD_TOOLS_DIR/apksigner"
+          ALIGNED_APK="$RUNNER_TEMP/yaqeen-aligned.apk"
+          SIGNED_APK="release-artifacts/yaqeen-release-signed.apk"
+          SIGNED_AAB="release-artifacts/yaqeen-release-signed.aab"
+
+          "$ZIPALIGN" -f -p 4 "$APK_SRC" "$ALIGNED_APK"
+          "$APKSIGNER" sign \
+            --ks "$YAQEEN_KEYSTORE_PATH" \
+            --ks-pass env:YAQEEN_KEYSTORE_PASSWORD \
+            --ks-key-alias "$YAQEEN_KEY_ALIAS" \
+            --key-pass env:YAQEEN_KEY_PASSWORD \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          "$ZIPALIGN" -c -p 4 "$SIGNED_APK"
+          "$APKSIGNER" verify --verbose --print-certs "$SIGNED_APK"
+
+          cp "$AAB_SRC" "$SIGNED_AAB"
+          set +e
+          zip -d "$SIGNED_AAB" 'META-INF/*.SF' 'META-INF/*.RSA' 'META-INF/*.DSA' 'META-INF/*.EC'
+          ZIP_EXIT=$?
+          set -e
+          if [ "$ZIP_EXIT" -ne 0 ] && [ "$ZIP_EXIT" -ne 12 ]; then
+            exit "$ZIP_EXIT"
+          fi
+
+          jarsigner \
+            -keystore "$YAQEEN_KEYSTORE_PATH" \
+            -storepass:env YAQEEN_KEYSTORE_PASSWORD \
+            -keypass:env YAQEEN_KEY_PASSWORD \
+            -sigalg SHA256withRSA \
+            -digestalg SHA-256 \
+            "$SIGNED_AAB" \
+            "$YAQEEN_KEY_ALIAS"
+
+          python3 - "$SIGNED_AAB" <<'PYEOF'
+          import sys, zipfile
+          aab_path = sys.argv[1]
+          with zipfile.ZipFile(aab_path, 'r') as zf:
+              names = zf.namelist()
+          meta = [n for n in names if n.startswith('META-INF/')]
+          sf_files = [n for n in meta if n.upper().endswith('.SF')]
+          sig_files = [n for n in meta if n.upper().endswith(('.RSA', '.DSA', '.EC'))]
+          has_manifest = any(n.upper() == 'META-INF/MANIFEST.MF' for n in meta)
+          print(f"AAB META-INF: MANIFEST.MF={has_manifest}, SF={sf_files}, SIG={sig_files}")
+          if not has_manifest or not sf_files or not sig_files:
+              print("::error::Release AAB is missing required META-INF signature files (.SF / .RSA|.DSA|.EC).", file=sys.stderr)
+              sys.exit(1)
+          PYEOF
+
+          set +e
+          AAB_VERIFY_OUT="$(jarsigner -verify -strict -verbose "$SIGNED_AAB" 2>&1)"
+          AAB_VERIFY_RC=$?
+          set -e
+          if printf '%s' "$AAB_VERIFY_OUT" | grep -qi 'jar is unsigned'; then
+            echo "$AAB_VERIFY_OUT"
+            echo "::error::Release AAB is unsigned."
+            exit 1
+          fi
+          printf '%s\n' "$AAB_VERIFY_OUT" | tail -n 20
+          echo "AAB verify exit code: $AAB_VERIFY_RC"
+          ls -lh release-artifacts/
+
+      - name: Upload Release APK artifact
+        if: ${{ inputs.build_mode != 'debug-only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaqeen-android-release-apk
+          path: release-artifacts/yaqeen-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload Release AAB artifact
+        if: ${{ inputs.build_mode != 'debug-only' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: yaqeen-android-release-aab
+          path: release-artifacts/yaqeen-release-signed.aab
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/yaqeen-release.jks" "$RUNNER_TEMP/yaqeen-signing.init.gradle" "$RUNNER_TEMP/yaqeen-aligned.apk"
