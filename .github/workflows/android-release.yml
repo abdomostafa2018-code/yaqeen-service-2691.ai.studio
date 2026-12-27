@@ -100,6 +100,7 @@ jobs:
 
       - name: Install dependencies
         run: |
+          set -euo pipefail
           if [ -f package-lock.json ]; then
             npm ci || npm ci --legacy-peer-deps || npm install --no-audit --no-fund --legacy-peer-deps
           else
@@ -112,6 +113,7 @@ jobs:
 
       - name: Verify Service Worker parity & syntax (pre-sync)
         run: |
+          set -euo pipefail
           test -f public/sw-notifications.js
           test -f dist/sw-notifications.js
           cmp -s public/sw-notifications.js dist/sw-notifications.js
@@ -133,7 +135,9 @@ jobs:
           test -x android/gradlew
 
       - name: Merge AndroidManifest.additions.xml into AndroidManifest.xml
+        shell: bash
         run: |
+          set -euo pipefail
           node <<'EOF'
           const fs = require('fs');
           const manifestPath = 'android/app/src/main/AndroidManifest.xml';
@@ -254,11 +258,13 @@ jobs:
           fs.writeFileSync(manifestPath, xml, 'utf8');
           console.log('Merged permissions, application flags, metadata, receivers, and service into AndroidManifest.xml');
           EOF
+
           python3 - <<'PYEOF'
           import xml.etree.ElementTree as ET
           ET.parse("android/app/src/main/AndroidManifest.xml")
           print("AndroidManifest.xml XML OK")
           PYEOF
+
           for jf in MainActivity.java YaqeenNotificationChannels.java YaqeenChannelReceiver.java YaqeenAdhanScheduler.java YaqeenAdhanReceiver.java YaqeenAdhanService.java YaqeenNativeBridge.java; do
             test -f "android/app/src/main/java/studio/yaqeen/app/$jf" || { echo "::error::Missing $jf"; exit 1; }
           done
@@ -269,6 +275,7 @@ jobs:
 
       - name: Verify Service Worker parity (public, dist, and Android assets)
         run: |
+          set -euo pipefail
           cmp -s public/sw-notifications.js dist/sw-notifications.js
           if [ -f android/app/src/main/assets/public/sw-notifications.js ]; then
             cmp -s public/sw-notifications.js android/app/src/main/assets/public/sw-notifications.js
@@ -368,7 +375,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon -I "${{ steps.signing.outputs.init_script }}" assembleRelease bundleRelease
+          ./gradlew --no-daemon -I "${{ steps.signing.outputs.init.gradle }}" assembleRelease bundleRelease
 
       - name: Align, sign, and verify Release APK & AAB
         if: ${{ inputs.build_mode != 'debug-only' }}
