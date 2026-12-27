@@ -169,7 +169,13 @@ jobs:
           }
 
           if (!xml.includes('android.intent.action.TTS_SERVICE')) {
-            const ttsQuery = `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>`;
+            const ttsQuery = [
+              '    <queries>',
+              '        <intent>',
+              '            <action android:name="android.intent.action.TTS_SERVICE" />',
+              '        </intent>',
+              '    </queries>',
+            ].join('\n');
             xml = xml.replace('</manifest>', `${ttsQuery}\n</manifest>`);
           }
 
@@ -213,46 +219,58 @@ jobs:
           }
 
           if (!xml.includes('android:name=".YaqeenChannelReceiver"')) {
-            xml = xml.replace('</application>', `        <receiver
-            android:name=".YaqeenChannelReceiver"
-            android:directBootAware="true"
-            android:enabled="true"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-            </intent-filter>
-        </receiver>\n    </application>`);
+            const channelReceiver = [
+              '        <receiver',
+              '            android:name=".YaqeenChannelReceiver"',
+              '            android:directBootAware="true"',
+              '            android:enabled="true"',
+              '            android:exported="false">',
+              '            <intent-filter>',
+              '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+              '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />',
+              '            </intent-filter>',
+              '        </receiver>',
+              '    </application>',
+            ].join('\n');
+            xml = xml.replace('</application>', channelReceiver);
           }
 
           if (!xml.includes('android:name=".YaqeenAdhanReceiver"')) {
-            xml = xml.replace('</application>', `        <receiver
-            android:name=".YaqeenAdhanReceiver"
-            android:directBootAware="true"
-            android:enabled="true"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="studio.yaqeen.app.ACTION_FIRE_ADHAN" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
-                <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
-                <action android:name="android.intent.action.TIME_SET" />
-                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-                <action android:name="android.intent.action.DATE_CHANGED" />
-                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
-            </intent-filter>
-        </receiver>\n    </application>`);
+            const adhanReceiver = [
+              '        <receiver',
+              '            android:name=".YaqeenAdhanReceiver"',
+              '            android:directBootAware="true"',
+              '            android:enabled="true"',
+              '            android:exported="false">',
+              '            <intent-filter>',
+              '                <action android:name="studio.yaqeen.app.ACTION_FIRE_ADHAN" />',
+              '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+              '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />',
+              '                <action android:name="android.intent.action.TIME_SET" />',
+              '                <action android:name="android.intent.action.TIMEZONE_CHANGED" />',
+              '                <action android:name="android.intent.action.DATE_CHANGED" />',
+              '                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />',
+              '            </intent-filter>',
+              '        </receiver>',
+              '    </application>',
+            ].join('\n');
+            xml = xml.replace('</application>', adhanReceiver);
           }
 
           if (!xml.includes('android:name=".YaqeenAdhanService"')) {
-            xml = xml.replace('</application>', `        <service
-            android:name=".YaqeenAdhanService"
-            android:enabled="true"
-            android:exported="false"
-            android:foregroundServiceType="mediaPlayback" />\n    </application>`);
+            const adhanService = [
+              '        <service',
+              '            android:name=".YaqeenAdhanService"',
+              '            android:enabled="true"',
+              '            android:exported="false"',
+              '            android:foregroundServiceType="mediaPlayback" />',
+              '    </application>',
+            ].join('\n');
+            xml = xml.replace('</application>', adhanService);
           }
 
           fs.writeFileSync(manifestPath, xml, 'utf8');
@@ -375,7 +393,7 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon -I "${{ steps.signing.outputs.init.gradle }}" assembleRelease bundleRelease
+          ./gradlew --no-daemon -I "${{ steps.signing.outputs.init_script }}" assembleRelease bundleRelease
 
       - name: Align, sign, and verify Release APK & AAB
         if: ${{ inputs.build_mode != 'debug-only' }}
@@ -388,7 +406,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-artifacts
           APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
-          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1 || true)
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth -name '*.aab' | head -n 1 || true)
           if [ -z "$APK_SRC" ]; then
             echo "::error::Release APK was not produced."
             exit 1
