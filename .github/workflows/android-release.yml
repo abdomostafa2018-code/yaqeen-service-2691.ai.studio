@@ -254,7 +254,11 @@ jobs:
           fs.writeFileSync(manifestPath, xml, 'utf8');
           console.log('Merged permissions, application flags, metadata, receivers, and service into AndroidManifest.xml');
           EOF
-          python3 -c 'import xml.etree.ElementTree as ET; ET.parse("android/app/src/main/AndroidManifest.xml"); print("AndroidManifest.xml XML OK")'
+          python3 - <<'PYEOF'
+          import xml.etree.ElementTree as ET
+          ET.parse("android/app/src/main/AndroidManifest.xml")
+          print("AndroidManifest.xml XML OK")
+          PYEOF
           for jf in MainActivity.java YaqeenNotificationChannels.java YaqeenChannelReceiver.java YaqeenAdhanScheduler.java YaqeenAdhanReceiver.java YaqeenAdhanService.java YaqeenNativeBridge.java; do
             test -f "android/app/src/main/java/studio/yaqeen/app/$jf" || { echo "::error::Missing $jf"; exit 1; }
           done
