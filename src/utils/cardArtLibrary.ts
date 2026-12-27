@@ -1,4 +1,5 @@
 import { SCENE_IMAGES } from '../components/VerseVideoPlayer';
+import { EXTRA_CARD_PHOTO_ITEMS } from '../data/cardPhotoCollection';
 import type { VerseMotionStyle } from './verseCanvasMotion';
 
 export type SceneImageKey = keyof typeof SCENE_IMAGES;
@@ -32,6 +33,8 @@ export interface CardArtItem {
   style: CardArtStyle;
   isLight?: boolean;
   imgKey?: SceneImageKey;
+  externalUrl?: string;
+  externalThumbUrl?: string;
   palette: [string, string, string];
   seed: number;
   defaultEffect: VideoEffectId;
@@ -249,6 +252,7 @@ function buildCategorySet(
 
 export const CARD_ART_LIBRARY: CardArtItem[] = [
   ...REAL_PHOTO_ITEMS,
+  ...EXTRA_CARD_PHOTO_ITEMS,
   ...buildCategorySet('quran', 'quran-art', BASE_QURAN_PALETTES, QURAN_STYLES, 20, 100),
   ...buildCategorySet('ramadan', 'ramadan-art', BASE_RAMADAN_PALETTES, RAMADAN_STYLES, 16, 2000),
   ...buildCategorySet('eid', 'eid-art', BASE_EID_PALETTES, EID_STYLES, 14, 4000),

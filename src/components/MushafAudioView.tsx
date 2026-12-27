@@ -1477,9 +1477,9 @@ export function MushafAudioView({
             {/* Ornate Authentic Mushaf Frame (Tafsir renders inline directly beneath each ayah) */}
             <article
               ref={readerContainerRef}
-              className={`rounded-2xl border p-5 sm:p-9 transition-colors ${paperStyles[paperTheme]}`}
+              className={`rounded-2xl border p-2.5 sm:p-9 transition-colors overflow-hidden ${paperStyles[paperTheme]}`}
             >
-              <div className="rounded-xl border border-[#9A7B3E]/35 p-5 sm:p-8 md:p-10">
+              <div className="rounded-xl border border-[#9A7B3E]/35 p-3 sm:p-8 md:p-10">
                 {readingMode === 'page' ? (
                   /* Authentic 604-Page Mushaf View */
                   <>

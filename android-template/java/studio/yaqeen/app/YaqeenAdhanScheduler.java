@@ -192,14 +192,38 @@ public final class YaqeenAdhanScheduler {
             );
 
             try {
-                if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
-                } else if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-                    am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
-                } else {
-                    am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                boolean scheduledWithAlarmClock = false;
+                if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                    try {
+                        Intent showIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+                        if (showIntent != null) {
+                            showIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                        } else {
+                            showIntent = new Intent(context, YaqeenAdhanReceiver.class);
+                        }
+                        PendingIntent showPi = PendingIntent.getActivity(
+                            context,
+                            ALARM_REQ_BASE + 90 + scheduled,
+                            showIntent,
+                            piFlags
+                        );
+                        AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMs, showPi);
+                        am.setAlarmClock(info, pi);
+                        scheduledWithAlarmClock = true;
+                    } catch (Throwable ignored) {
+                        scheduledWithAlarmClock = false;
+                    }
+                }
+                if (!scheduledWithAlarmClock) {
+                    if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                    } else if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+                        am.setExact(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                    } else {
+                        am.set(AlarmManager.RTC_WAKEUP, triggerAtMs, pi);
+                    }
                 }
                 scheduled++;
             } catch (Throwable err) {

@@ -34,7 +34,6 @@ const config = {
     LocalNotifications: {
       smallIcon: 'ic_stat_yaqeen',
       iconColor: '#184534',
-      sound: 'default',
     },
     PushNotifications: {
       presentationOptions: ['badge', 'sound', 'alert'],

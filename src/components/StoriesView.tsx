@@ -35,10 +35,42 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
   const [sectionTab, setSectionTab] = useState<'stories' | 'quiz'>('stories');
   const [category, setCategory] = useState<FilterOption>('الكل');
   const [search, setSearch] = useState('');
-  const [selectedId, setSelectedId] = useState<string>(RELIGIOUS_STORIES[0].id);
-  const [fontSize, setFontSize] = useState<number>(17);
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem('yaqeen_last_story_id');
+      return saved && RELIGIOUS_STORIES.some((s) => s.id === saved)
+        ? saved
+        : RELIGIOUS_STORIES[0].id;
+    } catch {
+      return RELIGIOUS_STORIES[0].id;
+    }
+  });
+  const [fontSize, setFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('yaqeen_story_font_size'));
+      return Number.isFinite(saved) && saved >= 14 && saved <= 28 ? saved : 17;
+    } catch {
+      return 17;
+    }
+  });
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const articleRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yaqeen_last_story_id', selectedId);
+    } catch {
+      // ignore
+    }
+  }, [selectedId]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yaqeen_story_font_size', String(fontSize));
+    } catch {
+      // ignore
+    }
+  }, [fontSize]);
 
   const [readIds, setReadIds] = useState<string[]>(() => {
     try {
@@ -319,7 +351,7 @@ export function StoriesView({ onOpenCardMaker }: StoriesViewProps) {
             {/* Full Story Reading Canvas */}
             <article
               ref={articleRef}
-              className="lg:col-span-8 rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-9 space-y-6 scroll-mt-24"
+              className="lg:col-span-8 rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-4 sm:p-9 space-y-5 scroll-mt-24 overflow-hidden"
             >
               <div className="pb-5 border-b border-[#181A18]/10 dark:border-white/10 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">

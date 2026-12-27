@@ -220,6 +220,11 @@ public class YaqeenAdhanService extends Service {
             }
         } catch (Throwable err) {
             recordResult("failed-foreground:" + shortMsg(err));
+            YaqeenAdhanReceiver.postFallbackNotification(
+                this,
+                label,
+                "اضغط لفتح مشغل الأذان والدعاء الآن."
+            );
         }
     }
 
@@ -234,20 +239,25 @@ public class YaqeenAdhanService extends Service {
 
         if (!hasLocal && safeRemote.isEmpty()) {
             recordResult("failed-no-audio-source");
+            YaqeenAdhanReceiver.postFallbackNotification(
+                this,
+                label,
+                "تعذّر تحميل ملف الأذان — اضغط لفتح مشغل الأذان والدعاء."
+            );
             stopPlayback("failed-no-audio-source");
             return;
         }
 
         if (hasLocal) {
             currentSourceMode = "local";
-            prepareAndPlay(localFile.getAbsolutePath(), safeRemote, true);
+            prepareAndPlay(localFile.getAbsolutePath(), safeRemote, true, label);
         } else {
             currentSourceMode = "stream";
-            prepareAndPlay(safeRemote, "", false);
+            prepareAndPlay(safeRemote, "", false, label);
         }
     }
 
-    private void prepareAndPlay(final String primarySource, final String fallbackRemote, final boolean isLocal) {
+    private void prepareAndPlay(final String primarySource, final String fallbackRemote, final boolean isLocal, final String label) {
         try {
             mediaPlayer = new MediaPlayer();
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -274,6 +284,11 @@ public class YaqeenAdhanService extends Service {
                         handler.postDelayed(safetyStopRunnable, MAX_PLAYBACK_MS);
                     } catch (Throwable err) {
                         recordResult("failed-start:" + shortMsg(err));
+                        YaqeenAdhanReceiver.postFallbackNotification(
+                            YaqeenAdhanService.this,
+                            label,
+                            "اضغط لفتح مشغل الأذان والدعاء."
+                        );
                         stopPlayback("failed-start");
                     }
                 }
@@ -291,10 +306,15 @@ public class YaqeenAdhanService extends Service {
                     if (isLocal && !fallbackRemote.isEmpty()) {
                         currentSourceMode = "stream-fallback";
                         releaseMediaPlayerOnly();
-                        prepareAndPlay(fallbackRemote, "", false);
+                        prepareAndPlay(fallbackRemote, "", false, label);
                         return true;
                     }
                     recordResult("failed-player:" + what + "/" + extra);
+                    YaqeenAdhanReceiver.postFallbackNotification(
+                        YaqeenAdhanService.this,
+                        label,
+                        "تعذّر تشغيل صوت الأذان — اضغط لفتح المشغل."
+                    );
                     stopPlayback("failed-player");
                     return true;
                 }
@@ -304,10 +324,15 @@ public class YaqeenAdhanService extends Service {
             if (isLocal && !fallbackRemote.isEmpty()) {
                 currentSourceMode = "stream-fallback";
                 releaseMediaPlayerOnly();
-                prepareAndPlay(fallbackRemote, "", false);
+                prepareAndPlay(fallbackRemote, "", false, label);
                 return;
             }
             recordResult("failed-prepare:" + shortMsg(err));
+            YaqeenAdhanReceiver.postFallbackNotification(
+                this,
+                label,
+                "تعذّر تشغيل صوت الأذان — اضغط لفتح المشغل."
+            );
             stopPlayback("failed-prepare");
         }
     }

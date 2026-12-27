@@ -1,9 +1,66 @@
+import { useEffect, useState } from 'react';
 import { SCENE_IMAGES } from '../components/VerseVideoPlayer';
 import type { CardArtItem } from '../utils/cardArtLibrary';
 
 interface CardArtThumbnailProps {
   item: CardArtItem;
   className?: string;
+}
+
+function ExternalCardThumbnail({
+  item,
+  className = '',
+}: {
+  item: CardArtItem;
+  className?: string;
+}) {
+  const thumb = item.externalThumbUrl ?? item.externalUrl ?? '';
+  const full = item.externalUrl ?? thumb;
+  const [src, setSrc] = useState(thumb);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setSrc(thumb);
+    setAttempt(0);
+    setFailed(false);
+  }, [thumb, full]);
+
+  const handleError = () => {
+    if (attempt === 0) {
+      setAttempt(1);
+      window.setTimeout(() => {
+        setSrc(thumb + (thumb.includes('?') ? '&' : '?') + 'r=1');
+      }, 1400);
+    } else if (attempt === 1 && full && full !== thumb) {
+      setAttempt(2);
+      window.setTimeout(() => {
+        setSrc(full);
+      }, 1800);
+    } else {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <div
+      className="absolute inset-0 overflow-hidden"
+      style={{ background: item.cssPreview }}
+    >
+      {!failed && src && (
+        <img
+          src={src}
+          alt={item.label}
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          crossOrigin="anonymous"
+          onError={handleError}
+          className={`absolute inset-0 w-full h-full object-cover ${className}`}
+        />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -20,6 +77,10 @@ export function CardArtThumbnail({ item, className = '' }: CardArtThumbnailProps
         className={`absolute inset-0 w-full h-full object-cover ${className}`}
       />
     );
+  }
+
+  if (item.externalThumbUrl || item.externalUrl) {
+    return <ExternalCardThumbnail item={item} className={className} />;
   }
 
   const [c1, , accent] = item.palette;

@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://yaqeen-service-2691.ai.studio/sitemap.xml

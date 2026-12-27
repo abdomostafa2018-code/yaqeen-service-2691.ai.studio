@@ -151,7 +151,15 @@ public class YaqeenNativeBridge {
             activity.startActivity(intent);
             return true;
         } catch (Throwable ignored) {
-            return false;
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + activity.getPackageName()));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(fallback);
+                return true;
+            } catch (Throwable ignored2) {
+                return false;
+            }
         }
     }
 
@@ -170,7 +178,15 @@ public class YaqeenNativeBridge {
             activity.startActivity(intent);
             return true;
         } catch (Throwable ignored) {
-            return false;
+            try {
+                Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                fallback.setData(Uri.parse("package:" + activity.getPackageName()));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                activity.startActivity(fallback);
+                return true;
+            } catch (Throwable ignored2) {
+                return false;
+            }
         }
     }
 

@@ -1,5 +1,9 @@
 package studio.yaqeen.app;
 
+import android.app.AlarmManager;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -8,11 +12,13 @@ import android.os.Build;
 
 /**
  * Fires native Automatic Adhan playback via YaqeenAdhanService when AlarmManager
- * triggers, and restores saved Adhan alarms after boot, update, timezone, or clock change.
+ * triggers, and restores saved Adhan alarms after boot, update, timezone, clock,
+ * or exact-alarm permission changes.
  */
 public class YaqeenAdhanReceiver extends BroadcastReceiver {
 
     public static final String ACTION_FIRE_ADHAN = "studio.yaqeen.app.ACTION_FIRE_ADHAN";
+    private static final int FALLBACK_NOTIFICATION_ID = 708002;
 
     @Override
     public void onReceive(Context context, Intent intent) {
@@ -32,13 +38,19 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
             || Intent.ACTION_TIME_CHANGED.equals(action)
             || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
-            || Intent.ACTION_DATE_CHANGED.equals(action)) {
+            || Intent.ACTION_DATE_CHANGED.equals(action)
+            || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
             YaqeenAdhanScheduler.restoreAll(context);
             return;
         }
 
         if (!ACTION_FIRE_ADHAN.equals(action)) {
             return;
+        }
+
+        String label = intent.getStringExtra(YaqeenAdhanService.EXTRA_LABEL);
+        if (label == null || label.trim().isEmpty()) {
+            label = "حان الآن موعد الأذان";
         }
 
         try {
@@ -61,10 +73,7 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
                 YaqeenAdhanService.EXTRA_VOICE_URL,
                 intent.getStringExtra(YaqeenAdhanService.EXTRA_VOICE_URL)
             );
-            serviceIntent.putExtra(
-                YaqeenAdhanService.EXTRA_LABEL,
-                intent.getStringExtra(YaqeenAdhanService.EXTRA_LABEL)
-            );
+            serviceIntent.putExtra(YaqeenAdhanService.EXTRA_LABEL, label);
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(serviceIntent);
@@ -72,6 +81,7 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
                 context.startService(serviceIntent);
             }
         } catch (Throwable err) {
+            postFallbackNotification(context, label, "اضغط لفتح مشغل الأذان والدعاء الآن.");
             try {
                 context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
                     .edit()
@@ -84,6 +94,57 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             } catch (Throwable ignored) {
                 // ignore
             }
+        }
+    }
+
+    public static void postFallbackNotification(Context context, String title, String body) {
+        try {
+            YaqeenNotificationChannels.ensureAll(context);
+            NotificationManager manager =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+
+            int iconRes = context.getResources().getIdentifier("ic_stat_yaqeen", "drawable", context.getPackageName());
+            if (iconRes == 0) {
+                iconRes = android.R.drawable.ic_lock_idle_alarm;
+            }
+
+            int piFlags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                piFlags |= PendingIntent.FLAG_IMMUTABLE;
+            }
+            Intent openIntent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
+            PendingIntent contentPi = null;
+            if (openIntent != null) {
+                openIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                contentPi = PendingIntent.getActivity(context, 708012, openIntent, piFlags);
+            }
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(context, YaqeenNotificationChannels.CHANNEL_REMINDERS)
+                : new Notification.Builder(context);
+
+            builder
+                .setSmallIcon(iconRes)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true);
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                builder.setVisibility(Notification.VISIBILITY_PUBLIC);
+                builder.setCategory(Notification.CATEGORY_ALARM);
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setPriority(Notification.PRIORITY_HIGH);
+                builder.setDefaults(Notification.DEFAULT_ALL);
+            }
+            if (contentPi != null) {
+                builder.setContentIntent(contentPi);
+            }
+
+            manager.notify(FALLBACK_NOTIFICATION_ID, builder.build());
+        } catch (Throwable ignored) {
+            // never crash broadcast receiver
         }
     }
 }

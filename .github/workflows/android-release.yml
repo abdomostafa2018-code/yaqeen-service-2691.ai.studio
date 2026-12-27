@@ -203,9 +203,57 @@ jobs:
             xml = xml.replace('</application>', `${missingMeta.join('\n')}\n    </application>`);
           }
 
+          if (!xml.includes('android:name=".YaqeenChannelReceiver"')) {
+            xml = xml.replace('</application>', `        <receiver
+            android:name=".YaqeenChannelReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>\n    </application>`);
+          }
+
+          if (!xml.includes('android:name=".YaqeenAdhanReceiver"')) {
+            xml = xml.replace('</application>', `        <receiver
+            android:name=".YaqeenAdhanReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="studio.yaqeen.app.ACTION_FIRE_ADHAN" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>\n    </application>`);
+          }
+
+          if (!xml.includes('android:name=".YaqeenAdhanService"')) {
+            xml = xml.replace('</application>', `        <service
+            android:name=".YaqeenAdhanService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />\n    </application>`);
+          }
+
           fs.writeFileSync(manifestPath, xml, 'utf8');
-          console.log('Merged permissions, application flags, and notification metadata into AndroidManifest.xml');
+          console.log('Merged permissions, application flags, metadata, receivers, and service into AndroidManifest.xml');
           EOF
+          python3 -c 'import xml.etree.ElementTree as ET; ET.parse("android/app/src/main/AndroidManifest.xml"); print("AndroidManifest.xml XML OK")'
+          for jf in MainActivity.java YaqeenNotificationChannels.java YaqeenChannelReceiver.java YaqeenAdhanScheduler.java YaqeenAdhanReceiver.java YaqeenAdhanService.java YaqeenNativeBridge.java; do
+            test -f "android/app/src/main/java/studio/yaqeen/app/$jf" || { echo "::error::Missing $jf"; exit 1; }
+          done
+          echo "Verified all 7 native Java files exist."
 
       - name: Sync Capacitor Android project (npx cap sync android)
         run: npx cap sync android

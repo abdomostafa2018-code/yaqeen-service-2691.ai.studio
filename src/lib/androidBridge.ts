@@ -104,6 +104,18 @@ export function recordNativeAdhanResult(result: string): void {
   }
 }
 
+function hasNativeAdhanBridge(): boolean {
+  if (!isAndroidNative()) return false;
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: { syncAdhanSchedule?: (jsonPayload: string) => boolean };
+    };
+    return typeof win.YaqeenNative?.syncAdhanSchedule === 'function';
+  } catch {
+    return false;
+  }
+}
+
 export function syncNativeAdhanSchedule(
   settings: NotificationSettings,
   city: CityInfo,
@@ -1025,7 +1037,13 @@ export async function scheduleAndroidPrayerNotifications(
           }
         }
 
-        // Exact Adhan alert ("الصلاة الآن") delivered via OS REMINDERS channel so it always arrives in background/closed
+        // Exact Adhan alert ("الصلاة الآن"):
+        // Sync native AlarmManager Adhan playback first; when native auto-Adhan is active,
+        // keep this visual alert on the silent channel so no OS chime overlaps the Adhan audio.
+        const exactChannelId =
+          settings.adhanAutoPlay && isAndroidNative() && hasNativeAdhanBridge()
+            ? ANDROID_CHANNELS.SILENT_SPEECH
+            : ANDROID_CHANNELS.REMINDERS;
         if (exactUtcMs > nowMs + 15_000) {
           const nid = `local-adhan-${localParts.dateKey}-${key}`;
           rawCandidates.push({
@@ -1034,7 +1052,7 @@ export async function scheduleAndroidPrayerNotifications(
               id: allocateId(nid),
               title: `الصلاة الآن · ${prayerName}`,
               body: `حان الآن موعد أذان ${prayerName} في ${city.name} — اضغط لفتح مشغل الأذان والدعاء.`,
-              channelId: ANDROID_CHANNELS.REMINDERS,
+              channelId: exactChannelId,
               smallIcon: 'ic_stat_yaqeen',
               iconColor: '#184534',
               schedule: { at: new Date(exactUtcMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1043,7 +1061,7 @@ export async function scheduleAndroidPrayerNotifications(
                 tag: `yaqeen-adhan-${localParts.dateKey}-${key}`,
                 kind: 'adhan',
                 type: 'speech',
-                silentSpeech: true,
+                silentSpeech: exactChannelId === ANDROID_CHANNELS.SILENT_SPEECH,
                 isSpeech: true,
                 prayer: key,
                 label: `أذان ${prayerName}`,
@@ -1270,7 +1288,8 @@ export async function sendNativeDiagnosticNotification(
       await ensureYaqeenAndroidChannels();
     }
 
-    const fireAt = new Date(Date.now() + 1800);
+    const exactAlarmStatus = await checkExactAlarmPermission();
+    const fireAt = new Date(Date.now() + 2500);
     const nid = `diag-${kind}-${Date.now()}`;
     const isFajr = voiceId === 'fajr-alafasy';
 
@@ -1406,7 +1425,7 @@ export async function sendNativeDiagnosticNotification(
       channelId,
       smallIcon: 'ic_stat_yaqeen',
       iconColor,
-      schedule: { at: fireAt, allowWhileIdle: true },
+      schedule: { at: fireAt, allowWhileIdle: exactAlarmStatus !== 'denied' },
       extra,
     };
 

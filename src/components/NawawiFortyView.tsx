@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import {
   BookOpen,
+  Bookmark,
   Volume2,
   VolumeX,
   Search,
@@ -11,6 +12,8 @@ import {
   ArrowRight,
   ChevronRight,
   ChevronLeft,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import { toArabicIndic } from '../data/quranData';
 import { saveCardAsImage } from '../utils/saveCardImage';
@@ -269,6 +272,30 @@ export function NawawiFortyView() {
   const [speakingId, setSpeakingId] = useState<number | null>(null);
   const [volume, setVolume] = useState(0.95);
   const [savedId, setSavedId] = useState<number | null>(null);
+  const [readerFontSize, setReaderFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('yaqeen_nawawi_font_size_v1'));
+      return Number.isFinite(saved) && saved >= 16 && saved <= 34 ? saved : 22;
+    } catch {
+      return 22;
+    }
+  });
+  const [lastReadNum, setLastReadNum] = useState<number | null>(() => {
+    try {
+      const saved = Number(localStorage.getItem('yaqeen_nawawi_last_read_v1'));
+      return Number.isFinite(saved) && saved > 0 ? saved : null;
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('yaqeen_nawawi_font_size_v1', String(readerFontSize));
+    } catch {
+      // ignore
+    }
+  }, [readerFontSize]);
 
   useEffect(() => {
     return () => {
@@ -300,6 +327,12 @@ export function NawawiFortyView() {
       setSpeakingId(null);
     }
     setSelectedNum(num);
+    setLastReadNum(num);
+    try {
+      localStorage.setItem('yaqeen_nawawi_last_read_v1', String(num));
+    } catch {
+      // ignore
+    }
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
 
@@ -367,18 +400,39 @@ export function NawawiFortyView() {
           </span>
         </div>
 
-        <article className="rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 sm:p-8 space-y-6">
+        <article className="rounded-3xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-4 sm:p-8 space-y-5 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#181A18]/8 dark:border-white/8">
-            <div>
+            <div className="min-w-0">
               <p className="text-xs font-medium text-[#9A7B3E] dark:text-[#E2C27A]">
                 الحديث رقم {toArabicIndic(active.number)} · {active.source}
               </p>
-              <h1 className="mt-1 text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+              <h1 className="mt-1 text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9] break-words">
                 {active.title}
               </h1>
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
+              <div className="inline-flex items-center gap-1 bg-[#F4F1EA] dark:bg-white/10 rounded-xl px-1.5 py-1">
+                <button
+                  type="button"
+                  onClick={() => setReaderFontSize((s) => Math.max(16, s - 2))}
+                  className="w-7 h-7 rounded-md hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+                  aria-label="تصغير الخط"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="text-[11px] font-semibold tabular-nums px-1">
+                  {toArabicIndic(readerFontSize)}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReaderFontSize((s) => Math.min(34, s + 2))}
+                  className="w-7 h-7 rounded-md hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+                  aria-label="تكبير الخط"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => handleSpeak(active)}
@@ -406,8 +460,11 @@ export function NawawiFortyView() {
             </div>
           </div>
 
-          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/40 p-6">
-            <p className="font-editorial text-2xl sm:text-[28px] leading-[2.1] text-[#14533C] dark:text-[#9BE2C6]">
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#17150F] border border-[#C9B382]/40 p-4 sm:p-6">
+            <p
+              className="font-editorial leading-[2.1] text-[#14533C] dark:text-[#9BE2C6] break-words select-text"
+              style={{ fontSize: `${readerFontSize}px` }}
+            >
               « {active.coreText} »
             </p>
             <p className="mt-3 text-xs text-[#6B5A32] dark:text-[#E2C27A]">
@@ -417,7 +474,10 @@ export function NawawiFortyView() {
 
           <div className="space-y-2">
             <h2 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">الشرح والفائدة الميسّرة</h2>
-            <p className="text-sm sm:text-base text-[#3F433E] dark:text-[#D1D6D0] leading-8">
+            <p
+              className="text-[#3F433E] dark:text-[#D1D6D0] leading-8 break-words select-text"
+              style={{ fontSize: `${Math.max(14, Math.min(24, Math.round(readerFontSize * 0.78)))}px` }}
+            >
               {active.explanation}
             </p>
           </div>
@@ -511,6 +571,31 @@ export function NawawiFortyView() {
           />
         </div>
       </div>
+
+      {lastReadNum && (() => {
+        const lastItem = NAWAWI_COLLECTION.find((x) => x.number === lastReadNum);
+        if (!lastItem) return null;
+        return (
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bookmark className="w-4 h-4 text-[#9A7B3E] dark:text-[#E2C27A] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[11px] text-[#6B5A32] dark:text-[#E2C27A]">آخر حديث قرأته</p>
+                <p className="text-xs sm:text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9] truncate">
+                  حديث {toArabicIndic(lastItem.number)} — {lastItem.title}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => openHadith(lastItem.number)}
+              className="px-3.5 py-2 rounded-xl bg-[#14533C] text-white text-xs font-semibold hover:bg-[#0f422f] shrink-0"
+            >
+              متابعة القراءة
+            </button>
+          </div>
+        );
+      })()}
 
       {filtered.length === 0 ? (
         <div className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-10 text-center text-sm text-[#6B6E68] dark:text-[#9CA5A0]">

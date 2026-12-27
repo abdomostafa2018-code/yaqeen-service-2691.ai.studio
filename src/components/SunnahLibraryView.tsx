@@ -1,13 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
+  Bookmark,
   BookOpen,
   Check,
   ChevronLeft,
   Download,
   Library,
   Loader2,
+  Minus,
+  Plus,
   Search,
 } from 'lucide-react';
 import { saveCardAsImage } from '../utils/saveCardImage';
@@ -33,6 +36,18 @@ interface LoadedSectionMeta {
 
 const API_BASE = 'https://cdn.jsdelivr.net/gh/fawazahmed0/hadith-api@1';
 const INFO_CACHE_KEY = 'yaqeen_sunnah_info_v1';
+const READER_FONT_KEY = 'yaqeen_sunnah_font_size_v1';
+const READER_PROGRESS_KEY = 'yaqeen_sunnah_progress_v1';
+
+interface SunnahReadingProgress {
+  collectionId: string;
+  collectionName: string;
+  bookNumber: string;
+  bookTitle: string;
+  visibleLimit: number;
+  scrollTop: number;
+  updatedAt: number;
+}
 
 export function SunnahLibraryView() {
   const [selectedCollection, setSelectedCollection] = useState<SunnahCollectionMeta | null>(null);
@@ -46,6 +61,32 @@ export function SunnahLibraryView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [visibleLimit, setVisibleLimit] = useState(40);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [readerFontSize, setReaderFontSize] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem(READER_FONT_KEY));
+      return Number.isFinite(saved) && saved >= 15 && saved <= 28 ? saved : 19;
+    } catch {
+      return 19;
+    }
+  });
+  const [savedProgress, setSavedProgress] = useState<SunnahReadingProgress | null>(() => {
+    try {
+      const raw = localStorage.getItem(READER_PROGRESS_KEY);
+      return raw ? (JSON.parse(raw) as SunnahReadingProgress) : null;
+    } catch {
+      return null;
+    }
+  });
+  const readerScrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingRestoreScrollRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(READER_FONT_KEY, String(readerFontSize));
+    } catch {
+      // ignore
+    }
+  }, [readerFontSize]);
 
   useEffect(() => {
     if (!selectedBook) return;
@@ -55,6 +96,53 @@ export function SunnahLibraryView() {
       document.body.style.overflow = prev;
     };
   }, [selectedBook]);
+
+  useEffect(() => {
+    if (!selectedCollection || !selectedBook || hadithsLoading) return;
+    const el = readerScrollRef.current;
+    if (!el) return;
+    if (pendingRestoreScrollRef.current !== null && pendingRestoreScrollRef.current > 0) {
+      const target = pendingRestoreScrollRef.current;
+      pendingRestoreScrollRef.current = null;
+      requestAnimationFrame(() => {
+        el.scrollTo({ top: target, behavior: 'auto' });
+      });
+    }
+  }, [selectedCollection, selectedBook, hadithsLoading, hadiths.length]);
+
+  useEffect(() => {
+    if (!selectedCollection || !selectedBook) return;
+    const el = readerScrollRef.current;
+    if (!el) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const save = () => {
+      const next: SunnahReadingProgress = {
+        collectionId: selectedCollection.id,
+        collectionName: selectedCollection.name,
+        bookNumber: selectedBook.number,
+        bookTitle: selectedBook.title,
+        visibleLimit,
+        scrollTop: Math.max(0, Math.round(el.scrollTop)),
+        updatedAt: Date.now(),
+      };
+      setSavedProgress(next);
+      try {
+        localStorage.setItem(READER_PROGRESS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+    };
+    save();
+    const onScroll = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(save, 350);
+    };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      if (timer) clearTimeout(timer);
+      el.removeEventListener('scroll', onScroll);
+    };
+  }, [selectedCollection, selectedBook, visibleLimit]);
 
   // Load full chapter index from verified open Hadith API (with local cache fallback)
   useEffect(() => {
@@ -115,10 +203,16 @@ export function SunnahLibraryView() {
   }, [selectedCollection, sectionsMap]);
 
   // Fetch hadiths for the chosen book/chapter
-  const openBook = async (col: SunnahCollectionMeta, book: LoadedSectionMeta) => {
+  const openBook = async (
+    col: SunnahCollectionMeta,
+    book: LoadedSectionMeta,
+    restore?: { visibleLimit?: number; scrollTop?: number }
+  ) => {
+    setSelectedCollection(col);
     setSelectedBook(book);
     setSearchQuery('');
-    setVisibleLimit(40);
+    setVisibleLimit(restore?.visibleLimit && restore.visibleLimit > 40 ? restore.visibleLimit : 40);
+    pendingRestoreScrollRef.current = restore?.scrollTop ?? 0;
     setHadithsError(null);
 
     if (col.id === 'ahmad' || col.id === 'darimi') {
@@ -200,51 +294,79 @@ export function SunnahLibraryView() {
     }
   };
 
-  // Level 3: Fullscreen Portal Reader for a specific Book / Chapter (shows immediately with zero scrolling!)
+  // Level 3: Fullscreen Portal Reader for a specific Book / Chapter (Portrait-optimized on mobile)
   if (selectedCollection && selectedBook) {
     const isPartialCollection = selectedCollection.id === 'ahmad' || selectedCollection.id === 'darimi';
     return createPortal(
       <div
+        ref={readerScrollRef}
         role="dialog"
         aria-modal="true"
         aria-label={selectedBook.title}
-        className="fixed inset-0 z-[100] bg-[#FAF9F6] dark:bg-[#0D1412] overflow-y-auto"
+        className="fixed inset-0 z-[100] bg-[#FAF9F6] dark:bg-[#0D1412] overflow-y-auto overflow-x-hidden overscroll-y-contain"
+        style={{ paddingTop: 'env(safe-area-inset-top, 0px)', paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
       >
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 py-5 sm:py-7 space-y-5">
-        <div className="sticky top-0 z-10 bg-[#FAF9F6]/95 dark:bg-[#0D1412]/95 backdrop-blur-md flex flex-wrap items-center justify-between gap-3 py-3 border-b border-[#181A18]/10 dark:border-white/10">
-          <div>
+        <div className="w-full max-w-4xl mx-auto px-3 sm:px-6 pb-8 space-y-4">
+        <div className="sticky top-0 z-10 -mx-3 px-3 sm:-mx-6 sm:px-6 bg-[#FAF9F6]/95 dark:bg-[#0D1412]/95 backdrop-blur-md py-2.5 sm:py-3 border-b border-[#181A18]/10 dark:border-white/10 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => {
                 setSelectedBook(null);
                 setSearchQuery('');
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-xs font-semibold text-[#14533C] dark:text-[#66C7A3] hover:bg-[#14533C]/20 mb-2 transition-colors"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-xs font-semibold text-[#14533C] dark:text-[#66C7A3] hover:bg-[#14533C]/20 transition-colors max-w-[65%] truncate"
             >
-              <ArrowRight className="w-3.5 h-3.5" />
-              <span>رجوع إلى فهرس {selectedCollection.name}</span>
+              <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">رجوع إلى {selectedCollection.name}</span>
             </button>
-            <h1 className="text-xl sm:text-2xl font-semibold text-[#181A18] dark:text-[#F2EFE9]">
-              {selectedBook.title}
-            </h1>
-            <p className="text-xs text-[#6B6E68] dark:text-[#9CA5A0] mt-0.5">
-              {selectedCollection.name} · {selectedCollection.imamName}
-            </p>
+            <div className="inline-flex items-center gap-1 rounded-lg bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 px-1.5 py-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setReaderFontSize((s) => Math.max(15, s - 2))}
+                className="w-7 h-7 rounded-md hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+                aria-label="تصغير الخط"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[11px] font-semibold tabular-nums px-1 text-[#14533C] dark:text-[#66C7A3]">
+                {toArabicIndic(readerFontSize)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setReaderFontSize((s) => Math.min(28, s + 2))}
+                className="w-7 h-7 rounded-md hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+                aria-label="تكبير الخط"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="ابحث داخل أحاديث الكتاب..."
-              className="w-full pr-9 pl-3 py-2 rounded-xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-xs sm:text-sm"
-            />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-xl font-semibold text-[#181A18] dark:text-[#F2EFE9] leading-snug break-words">
+                {selectedBook.title}
+              </h1>
+              <p className="text-[11px] sm:text-xs text-[#6B6E68] dark:text-[#9CA5A0] truncate">
+                {selectedCollection.name} · {selectedCollection.imamName}
+              </p>
+            </div>
+            <div className="relative w-full sm:w-64 shrink-0">
+              <Search className="w-3.5 h-3.5 text-[#8E928C] absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ابحث داخل أحاديث الكتاب..."
+                className="w-full pr-8 pl-3 py-1.5 sm:py-2 rounded-xl bg-white dark:bg-[#121A17] border border-[#181A18]/12 dark:border-white/12 text-xs sm:text-sm"
+              />
+            </div>
           </div>
         </div>
 
         {isPartialCollection && (
-          <div className="rounded-xl bg-[#FBF6EA] dark:bg-[#1A160E] border border-[#C9B382]/45 px-4 py-3 text-xs text-[#5A503C] dark:text-[#E2CFA3] leading-relaxed">
+          <div className="rounded-xl bg-[#FBF6EA] dark:bg-[#1A160E] border border-[#C9B382]/45 px-3.5 py-2.5 text-xs text-[#5A503C] dark:text-[#E2CFA3] leading-relaxed">
             يُعرض هنا مختارات صحيحة موثّقة من هذا الباب في {selectedCollection.name} لعدم توفر النص الرقمي الكامل للكتابين في الخادم المفتوح حالياً، ويمكنك تصفح النص الكامل لجميع الكتب السبعة الأخرى (البخاري، مسلم، أبي داوود، الترمذي، النسائي، ابن ماجه، موطأ مالك).
           </div>
         )}
@@ -276,7 +398,7 @@ export function SunnahLibraryView() {
               return (
                 <article
                   key={key}
-                  className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-5 sm:p-6 space-y-3"
+                  className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-4 sm:p-6 space-y-3 overflow-hidden"
                 >
                   <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-[#181A18]/6 dark:border-white/6 text-xs">
                     <span className="font-semibold text-[#14533C] dark:text-[#66C7A3] tabular-nums">
@@ -296,7 +418,10 @@ export function SunnahLibraryView() {
                       <span>{copiedKey === key ? 'تم الحفظ' : 'حفظ كصورة'}</span>
                     </button>
                   </div>
-                  <p className="font-editorial text-xl sm:text-[22px] leading-[2.05] text-[#181A18] dark:text-[#F2EFE9]">
+                  <p
+                    className="font-editorial leading-[2.05] text-[#181A18] dark:text-[#F2EFE9] break-words select-text"
+                    style={{ fontSize: `${readerFontSize}px` }}
+                  >
                     {h.text}
                   </p>
                 </article>
@@ -459,8 +584,40 @@ export function SunnahLibraryView() {
         </div>
       </section>
 
-      {/* Responsive Table View of All 9 Imams & Their Books */}
-      <section className="rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 overflow-x-auto">
+      {/* Resume last read book/chapter on mobile & desktop */}
+      {savedProgress && (() => {
+        const col = SUNNAH_COLLECTIONS.find((c) => c.id === savedProgress.collectionId);
+        if (!col) return null;
+        return (
+          <div className="rounded-2xl bg-[#FBF6EA] dark:bg-[#181611] border border-[#C9B382]/45 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Bookmark className="w-4 h-4 text-[#9A7B3E] dark:text-[#E2C27A] shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[11px] text-[#6B5A32] dark:text-[#E2C27A]">متابعة القراءة من حيث توقفت</p>
+                <p className="text-xs sm:text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9] truncate">
+                  {savedProgress.collectionName} — {savedProgress.bookTitle}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                void openBook(
+                  col,
+                  { number: savedProgress.bookNumber, title: savedProgress.bookTitle },
+                  { visibleLimit: savedProgress.visibleLimit, scrollTop: savedProgress.scrollTop }
+                )
+              }
+              className="px-3.5 py-2 rounded-xl bg-[#14533C] text-white text-xs font-semibold hover:bg-[#0f422f] shrink-0"
+            >
+              استكمال القراءة
+            </button>
+          </div>
+        );
+      })()}
+
+      {/* Desktop/Tablet Table View of All 9 Imams & Their Books (hidden on narrow phones to eliminate horizontal scrolling; all 9 books appear in the cards below) */}
+      <section className="hidden sm:block rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 overflow-x-auto">
         <table className="w-full text-right text-xs sm:text-sm min-w-[600px]">
           <thead className="bg-[#F8F6F1] dark:bg-[#0D1412] text-[#575A55] dark:text-[#B4B9B3] border-b border-[#181A18]/10 dark:border-white/10">
             <tr>

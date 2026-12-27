@@ -263,6 +263,7 @@ if (!xml.includes('android:name=".YaqeenAdhanReceiver"')) {
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>`;
   xml = xml.replace('</application>', `${adhanReceiverBlock}\n    </application>`);

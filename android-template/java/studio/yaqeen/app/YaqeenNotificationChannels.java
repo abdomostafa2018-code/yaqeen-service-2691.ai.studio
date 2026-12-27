@@ -42,11 +42,11 @@ public final class YaqeenNotificationChannels {
             }
 
             AudioAttributes notifAudioAttrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
+                .setUsage(AudioAttributes.USAGE_NOTIFICATION)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
-            // 1) Primary high-importance channel for Adhan, pre-prayer, Salawat, Istighfar & Nafahat
+            // 1) Primary high-importance channel for pre-prayer, Salawat, Istighfar, Nafahat & fallback alerts
             try {
                 NotificationChannel reminders = new NotificationChannel(
                     CHANNEL_REMINDERS,
@@ -69,18 +69,19 @@ public final class YaqeenNotificationChannels {
                 // Keep creating remaining channels even if a custom ROM rejects one option
             }
 
-            // 2) Compatibility channel kept for legacy scheduled alerts / already-installed devices
+            // 2) Silent high-importance channel for exact Adhan visual alerts while YaqeenAdhanService plays audio
             try {
                 NotificationChannel speech = new NotificationChannel(
                     CHANNEL_SILENT_SPEECH,
                     "تنبيهات الأذان (صامت النظام)",
                     NotificationManager.IMPORTANCE_HIGH
                 );
-                speech.setDescription("إشعارات دخول وقت الصلاة وفتح مشغل الأذان");
+                speech.setDescription("إشعارات دخول وقت الصلاة وفتح مشغل الأذان بدون نغمة نظام متداخلة");
                 speech.enableLights(true);
                 speech.setLightColor(Color.parseColor("#184534"));
                 speech.enableVibration(true);
                 speech.setShowBadge(true);
+                speech.setSound(null, null);
                 speech.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 manager.createNotificationChannel(speech);
             } catch (Throwable ignored) {

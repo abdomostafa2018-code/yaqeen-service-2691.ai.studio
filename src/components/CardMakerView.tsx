@@ -367,6 +367,40 @@ export function CardMakerView({
     });
   }, []);
 
+  // Load external curated photographs on demand when selected (avoids burst rate limits)
+  useEffect(() => {
+    if (bgId === 'custom-img' || loadedImgsRef.current[bgId]) return;
+    const meta = getCardArtById(bgId);
+    if (!meta || meta.id !== bgId || (!meta.externalThumbUrl && !meta.externalUrl)) return;
+
+    let cancelled = false;
+    const primaryUrl = meta.externalThumbUrl ?? meta.externalUrl ?? '';
+    const fallbackUrl = meta.externalUrl && meta.externalUrl !== primaryUrl ? meta.externalUrl : '';
+
+    const loadCandidate = (url: string, allowFallback: boolean) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        if (cancelled) return;
+        loadedImgsRef.current[bgId] = img;
+        setImgsReadyTick((t) => t + 1);
+      };
+      img.onerror = () => {
+        if (cancelled) return;
+        if (allowFallback && fallbackUrl) {
+          loadCandidate(fallbackUrl, false);
+        }
+      };
+      img.src = url;
+    };
+
+    loadCandidate(primaryUrl, true);
+    return () => {
+      cancelled = true;
+    };
+  }, [bgId]);
+
   const visibleBgItems = useMemo(
     () =>
       bgCategoryTab === 'all'
@@ -782,7 +816,7 @@ export function CardMakerView({
     const theme = COLOR_THEMES[colorTheme];
 
     // Base fill / procedural offline Islamic artwork background
-    if (artMeta && !artMeta.imgKey) {
+    if (artMeta && !artMeta.imgKey && !artMeta.externalUrl && !artMeta.externalThumbUrl) {
       drawProceduralCardArt(ctx, w, h, artMeta, timeSec, isMotionFrame);
     } else {
       const grad = ctx.createLinearGradient(0, 0, w, h);
@@ -1993,7 +2027,7 @@ export function CardMakerView({
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-[#575A55] dark:text-[#B4B9B3]">
-                صور وخلفيات البطاقة ({toArabicIndic(BG_COUNTS.all)} تصميم بدون نت)
+                صور وخلفيات البطاقة ({toArabicIndic(BG_COUNTS.all)} خلفية وصورة)
               </p>
               <input
                 ref={fileInputRef}
