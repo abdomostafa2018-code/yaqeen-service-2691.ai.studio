@@ -164,6 +164,11 @@ jobs:
             xml = xml.replace('</manifest>', `${missingPerms.join('\n')}\n</manifest>`);
           }
 
+          if (!xml.includes('android.intent.action.TTS_SERVICE')) {
+            const ttsQuery = `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>`;
+            xml = xml.replace('</manifest>', `${ttsQuery}\n</manifest>`);
+          }
+
           xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {
             let next = attrs;
             if (!/android:usesCleartextTraffic=/.test(next)) {

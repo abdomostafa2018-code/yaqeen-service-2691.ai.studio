@@ -34,6 +34,13 @@
     <!-- Allow requesting exemption from aggressive OEM battery killing on any Android device -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Android 11+ package visibility so TextToSpeech discovers Google/Samsung Arabic TTS engines -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!--
       Inside <application ...>, ensure:
         android:usesCleartextTraffic="false"

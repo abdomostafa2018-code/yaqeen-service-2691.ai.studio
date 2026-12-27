@@ -110,6 +110,16 @@ class AudioControllerImpl {
     } catch {
       // ignore
     }
+    try {
+      if (typeof window !== 'undefined') {
+        const win = window as unknown as {
+          YaqeenNative?: { stopSpeech?: () => boolean };
+        };
+        win.YaqeenNative?.stopSpeech?.();
+      }
+    } catch {
+      // ignore
+    }
   }
 
   /**

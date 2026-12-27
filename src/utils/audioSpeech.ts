@@ -45,14 +45,51 @@ export interface SpeakArabicOptions {
   onBoundary?: (charIndex: number, charLength: number) => void;
 }
 
-export function speakArabicMale(text: string, opts: SpeakArabicOptions = {}): SpeechSynthesisUtterance | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
-    opts.onError?.();
-    return null;
+function trySpeakViaNativeAndroid(
+  cleanText: string,
+  opts: SpeakArabicOptions
+): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: {
+        speakArabic?: (t: string) => boolean;
+        speakArabicWithOptions?: (t: string, rate: number, pitch: number) => boolean;
+      };
+    };
+    const bridge = win.YaqeenNative;
+    if (!bridge) return false;
+    const rate = opts.rate ?? 0.92;
+    const pitch = opts.pitch ?? 0.88;
+    const handled = bridge.speakArabicWithOptions
+      ? bridge.speakArabicWithOptions(cleanText, rate, pitch)
+      : bridge.speakArabic
+        ? bridge.speakArabic(cleanText)
+        : false;
+    if (handled !== false) {
+      opts.onStart?.();
+      return true;
+    }
+  } catch {
+    // fall through to Web Speech API
   }
+  return false;
+}
+
+export function speakArabicMale(text: string, opts: SpeakArabicOptions = {}): SpeechSynthesisUtterance | null {
   const cleanText = text.trim();
   if (!cleanText) {
     opts.onEnd?.();
+    return null;
+  }
+
+  // On the Android APK shell, always prefer native Android TextToSpeech (WebView speechSynthesis is unreliable)
+  if (trySpeakViaNativeAndroid(cleanText, opts)) {
+    return null;
+  }
+
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    opts.onError?.();
     return null;
   }
 
@@ -105,20 +142,9 @@ export function speakArabicAndroid(
     return null;
   }
 
-  // 1) Optional native Android TextToSpeech hook if provided by the Android shell
-  try {
-    const win = window as unknown as {
-      YaqeenNative?: { speakArabic?: (t: string) => boolean | Promise<boolean> };
-    };
-    if (win.YaqeenNative?.speakArabic) {
-      const handled = win.YaqeenNative.speakArabic(cleanText);
-      if (handled !== false) {
-        opts.onStart?.();
-        return null;
-      }
-    }
-  } catch {
-    // fall through to Web Speech API
+  // 1) Prefer native Android TextToSpeech bridge when provided by the Android shell
+  if (trySpeakViaNativeAndroid(cleanText, opts)) {
+    return null;
   }
 
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) {

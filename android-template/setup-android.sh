@@ -145,6 +145,8 @@ import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    private YaqeenNativeBridge nativeBridge;
+
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -156,11 +158,24 @@ public class MainActivity extends BridgeActivity {
         try {
             if (getBridge() != null && getBridge().getWebView() != null) {
                 WebView webView = getBridge().getWebView();
-                webView.addJavascriptInterface(new YaqeenNativeBridge(this), "YaqeenNative");
+                nativeBridge = new YaqeenNativeBridge(this);
+                webView.addJavascriptInterface(nativeBridge, "YaqeenNative");
             }
         } catch (Throwable ignored) {
             // Never crash app startup if WebView bridge registration fails
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        try {
+            if (nativeBridge != null) {
+                nativeBridge.shutdown();
+            }
+        } catch (Throwable ignored) {
+            // ignore cleanup errors
+        }
+        super.onDestroy();
     }
 }
 EOF
@@ -191,6 +206,11 @@ const missingPerms = permissions
 
 if (missingPerms.length > 0) {
   xml = xml.replace('</manifest>', `${missingPerms.join('\n')}\n</manifest>`);
+}
+
+if (!xml.includes('android.intent.action.TTS_SERVICE')) {
+  const ttsQuery = `    <queries>\n        <intent>\n            <action android:name="android.intent.action.TTS_SERVICE" />\n        </intent>\n    </queries>`;
+  xml = xml.replace('</manifest>', `${ttsQuery}\n</manifest>`);
 }
 
 xml = xml.replace(/<application\b([^>]*)>/, (full, attrs) => {

@@ -3406,15 +3406,15 @@ export default function App() {
         </div>
       )}
 
-      {/* Top Navigation Bar — strict 3-zone single-line contract */}
+      {/* Top Navigation Bar — strict 3-zone single-line contract, sized cleanly for mobile */}
       <header className="yaqeen-header sticky top-0 z-40 bg-[#F8F6F1]/92 dark:bg-[#0B110F]/92 backdrop-blur-md border-b border-[#181A18]/10 dark:border-white/10">
-        <div className="yaqeen-header-inner max-w-full mx-auto px-4 sm:px-6 lg:px-6 h-16 flex items-center justify-between gap-4">
+        <div className="yaqeen-header-inner max-w-full mx-auto px-2.5 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-1.5 sm:gap-4 min-w-0">
           {/* Zone 1: Top-right mobile Menu button + Custom Yaqeen Emblem + Brand Wordmark */}
-          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 shrink">
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className="lg:hidden w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center shrink-0 hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
+              className="lg:hidden w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center shrink-0 hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
               aria-label={mobileMenuOpen ? 'إغلاق القائمة' : 'فتح القائمة'}
               title="القائمة"
             >
@@ -3423,41 +3423,41 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleNavigate('home')}
-              className="yaqeen-header-brand inline-flex items-center gap-2 whitespace-nowrap shrink-0 group"
+              className="yaqeen-header-brand inline-flex items-center gap-1.5 sm:gap-2 whitespace-nowrap min-w-0 group"
             >
-              <span className="yaqeen-header-logo-wrap relative inline-flex items-center justify-center w-11 h-9 overflow-hidden shrink-0">
+              <span className="yaqeen-header-logo-wrap relative inline-flex items-center justify-center w-8 h-8 sm:w-11 sm:h-9 overflow-hidden shrink-0">
                 <img
                   src="/assets/aistudio/1798094135503_624735d2.png"
                   alt="شعار يقين"
-                  className="w-11 h-11 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1] transition-transform group-hover:scale-[2.28]"
+                  className="w-8 h-8 sm:w-11 sm:h-11 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1] transition-transform group-hover:scale-[2.28]"
                 />
               </span>
-              <span className="yaqeen-header-wordmark font-editorial text-lg sm:text-[22px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3] leading-none">
-                يقين / Yaqeen
+              <span className="yaqeen-header-wordmark font-editorial text-base sm:text-[22px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3] leading-none truncate">
+                يقين<span className="hidden min-[420px]:inline"> / Yaqeen</span>
               </span>
             </button>
           </div>
 
-          {/* Zone 3: Primary action + crisp search/welcome/install/theme/notification icons */}
-          <div className="yaqeen-header-actions flex items-center gap-2 shrink-0">
+          {/* Zone 3: Crisp welcome/search/install/theme/settings icons (bell icon removed) */}
+          <div className="yaqeen-header-actions flex items-center gap-1 sm:gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setDailyWelcomeOpen(true)}
-              className="w-9 h-9 rounded-lg border border-[#C9B382]/45 flex items-center justify-center text-[#9A7B3E] dark:text-[#E2C27A] hover:bg-[#FBF6EA] dark:hover:bg-white/10 transition-colors"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#C9B382]/45 flex items-center justify-center text-[#9A7B3E] dark:text-[#E2C27A] hover:bg-[#FBF6EA] dark:hover:bg-white/10 transition-colors"
               aria-label="آية ودعاء اليوم"
               title="آية ودعاء اليوم"
             >
-              <Sparkles className="w-4 h-4" />
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             <button
               type="button"
               onClick={() => setSearchOpen(true)}
-              className="w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
               aria-label="بحث سريع في يقين"
               title="بحث سريع (Ctrl+K)"
             >
-              <Search className="w-4 h-4" />
+              <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             <PWAInstallButton />
@@ -3465,41 +3465,21 @@ export default function App() {
             <button
               type="button"
               onClick={() => setIsDark((d) => !d)}
-              className="w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
+              className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
               aria-label={isDark ? 'التبديل للوضع النهاري' : 'التبديل للوضع الليلي'}
               title={isDark ? 'الوضع النهاري' : 'الوضع الليلي'}
             >
-              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setNotifBarOpen(true);
-                setUnreadNotifs(0);
-              }}
-              className="relative w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
-              aria-label="شريط الإشعارات التفاعلي"
-              title="شريط وسجل الإشعارات التفاعلي"
-            >
-              <Bell className="w-4 h-4" />
-              {unreadNotifs > 0 ? (
-                <span className="absolute -top-1 -left-1 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold flex items-center justify-center tabular-nums shadow-sm">
-                  {unreadNotifs > 9 ? '9+' : unreadNotifs}
-                </span>
-              ) : notifPermission !== 'granted' && notifPermission !== 'unsupported' ? (
-                <span className="absolute top-1 left-1 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-[#FAF9F6] dark:ring-[#0C1411]" />
-              ) : null}
+              {isDark ? <Sun className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Moon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
             </button>
 
             <button
               type="button"
               onClick={openSettingsDrawer}
-              className="relative w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
+              className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center text-[#3F433E] dark:text-[#DCE0DB] hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
               aria-label="الإعدادات والتنبيهات"
               title="الإعدادات (الأذان · صلِّ على محمد · المواقيت)"
             >
-              <Settings className="w-4 h-4" />
+              <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               {hasNewSettings && (
                 <span className="absolute -top-1.5 -left-1.5 px-1 py-0.2 rounded-full bg-[#E2C27A] text-[#1A160B] text-[8px] font-bold leading-tight shadow-sm">
                   جديد
@@ -3563,7 +3543,7 @@ export default function App() {
 
       {(notifPermission === 'default' && !notifPromptDismissed) || pushFeedback?.type === 'error' ? (
         <div className="border-b border-[#C9B382]/35 bg-[#FBF6EA]/95 dark:bg-[#151E1A]/95 backdrop-blur-sm">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] sm:text-xs">
             <div className="flex items-center gap-2 text-[#4A402A] dark:text-[#E8DCC0]">
               <Bell className="w-4 h-4 text-[#14533C] dark:text-[#66C7A3] shrink-0" />
               <span>

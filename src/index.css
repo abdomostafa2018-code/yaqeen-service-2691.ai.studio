@@ -308,6 +308,28 @@ html.is-capacitor-android body {
 
 html.is-capacitor-android .yaqeen-header {
   padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+html.is-capacitor-android .yaqeen-header-inner {
+  gap: 0.375rem;
+  padding-inline: 0.625rem;
+  min-width: 0;
+}
+
+html.is-capacitor-android .yaqeen-header-brand {
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+html.is-capacitor-android .yaqeen-header-wordmark {
+  font-size: 1rem;
+  line-height: 1.1;
+}
+
+html.is-capacitor-android .yaqeen-header-actions {
+  gap: 0.25rem;
 }
 
 html.is-capacitor-android .yaqeen-notif-drawer {
