@@ -1,20 +1,45 @@
+import {
+  SHAARAWI_GROUPED_ONLY_SURAHS,
+  SHAARAWI_INDIVIDUAL_SPLIT_SURAHS,
+  SHAARAWI_SERIES_META,
+  SHAARAWI_SERIES_RAW,
+  SHAARAWI_TAFSEER_SPLIT_RAW,
+  type ShaarawiSection,
+  type ShaarawiSeriesMeta,
+} from './shaarawiArchiveExtras';
+
+export type { ShaarawiSection, ShaarawiSeriesMeta };
+export {
+  SHAARAWI_GROUPED_ONLY_SURAHS,
+  SHAARAWI_INDIVIDUAL_SPLIT_SURAHS,
+  SHAARAWI_SERIES_META,
+};
+
 export type ShaarawiCategoryId =
   | 'intro'
   | 'tawal'
   | 'guidance'
   | 'stories'
   | 'juz-amma'
+  | 'lectures'
+  | 'khawatir'
   | 'duas';
 
 export interface ShaarawiAudioTrack {
   id: string;
   kind: 'lesson' | 'dua';
+  section?: ShaarawiSection;
   category: ShaarawiCategoryId;
   title: string;
   subtitle: string;
+  surahNumber?: number;
+  seriesKey?: string;
+  seriesTitle?: string;
+  occasion?: string;
   durationSec: number;
   sizeBytes: number;
   url: string;
+  archiveUrl?: string;
   sourceLabel: string;
 }
 
@@ -163,17 +188,84 @@ const RAW_LESSONS: RawLessonTuple[] = [
   { file: '061_a_114.mp3', title: 'تفسير السور من الصف إلى الناس', subtitle: 'مجموعة قصار السور وجزء عمّ (61–114)', category: 'juz-amma', size: 282124729, len: 94042 },
 ];
 
-export const SHAARAWI_LESSONS: ShaarawiAudioTrack[] = RAW_LESSONS.map((item, idx) => ({
-  id: `shaarawi-lesson-${String(idx).padStart(2, '0')}`,
-  kind: 'lesson',
-  category: item.category,
-  title: item.title,
-  subtitle: item.subtitle,
-  durationSec: item.len,
-  sizeBytes: item.size,
-  url: archiveDownload(TAFSEER_ID, item.file),
-  sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
-}));
+export const SHAARAWI_LESSONS: ShaarawiAudioTrack[] = RAW_LESSONS.map((item, idx) => {
+  const numMatch = item.file.match(/^(\d{3})_/);
+  const surahNum =
+    numMatch && item.file !== '000_Intro.mp3' && item.file !== '051_a_060.mp3' && item.file !== '061_a_114.mp3'
+      ? Number(numMatch[1])
+      : undefined;
+  return {
+    id: `shaarawi-lesson-${String(idx).padStart(2, '0')}`,
+    kind: 'lesson',
+    section: 'tafseer',
+    category: item.category,
+    title: item.title,
+    subtitle: item.subtitle,
+    surahNumber: surahNum,
+    seriesKey: 'khawatir-tafseer',
+    seriesTitle: 'خواطر تفسير القرآن الكريم',
+    durationSec: item.len,
+    sizeBytes: item.size,
+    url: archiveDownload(TAFSEER_ID, item.file),
+    archiveUrl: `https://archive.org/details/${TAFSEER_ID}`,
+    sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
+  };
+});
+
+export const SHAARAWI_SPLIT_LESSONS: ShaarawiAudioTrack[] = SHAARAWI_TAFSEER_SPLIT_RAW.map(
+  ([archiveId, fileName, surahNumber, title, subtitle, durationSec, sizeBytes], idx) => ({
+    id: `shaarawi-split-${String(idx).padStart(3, '0')}`,
+    kind: 'lesson',
+    section: 'tafseer',
+    category: 'juz-amma',
+    title,
+    subtitle,
+    surahNumber,
+    seriesKey: surahNumber <= 60 ? 'tafseer-51-60' : 'tafseer-juz-amma',
+    seriesTitle: surahNumber <= 60 ? 'تفسير السور 51–60 (مقسّمة آيات)' : 'تفسير جزء عمّ وقصار السور (مقسّمة آيات)',
+    durationSec,
+    sizeBytes,
+    url: archiveDownload(archiveId, fileName),
+    archiveUrl: `https://archive.org/details/${archiveId}`,
+    sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
+  })
+);
+
+export const SHAARAWI_ALL_TAFSEER: ShaarawiAudioTrack[] = [
+  ...SHAARAWI_LESSONS,
+  ...SHAARAWI_SPLIT_LESSONS,
+];
+
+const SERIES_TITLE_BY_KEY: Record<string, string> = Object.fromEntries(
+  SHAARAWI_SERIES_META.map((s) => [s.key, s.title])
+);
+
+export const SHAARAWI_SERIES_TRACKS: ShaarawiAudioTrack[] = SHAARAWI_SERIES_RAW.map(
+  ([seriesKey, archiveId, fileName, title, section, occasion, durationSec, sizeBytes], idx) => ({
+    id: `shaarawi-ser-${seriesKey}-${String(idx).padStart(3, '0')}`,
+    kind: 'lesson',
+    section,
+    category: section === 'khawatir' ? 'khawatir' : 'lectures',
+    title,
+    subtitle: occasion ? `${SERIES_TITLE_BY_KEY[seriesKey] || seriesKey} · ${occasion}` : SERIES_TITLE_BY_KEY[seriesKey] || seriesKey,
+    seriesKey,
+    seriesTitle: SERIES_TITLE_BY_KEY[seriesKey] || seriesKey,
+    occasion: occasion || undefined,
+    durationSec,
+    sizeBytes,
+    url: archiveDownload(archiveId, fileName),
+    archiveUrl: `https://archive.org/details/${archiveId}`,
+    sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
+  })
+);
+
+export const SHAARAWI_LECTURES: ShaarawiAudioTrack[] = SHAARAWI_SERIES_TRACKS.filter(
+  (t) => t.section === 'lectures'
+);
+
+export const SHAARAWI_KHAWATIR: ShaarawiAudioTrack[] = SHAARAWI_SERIES_TRACKS.filter(
+  (t) => t.section === 'khawatir'
+);
 
 const RAW_DUAS: Array<{ num: string; title: string; subtitle: string; size: number; len: number }> = [
   { num: '01', title: 'الدعاء الأول — من أدعية الشيخ الشعراوي', subtitle: 'مناجاة خاشعة بصوت الإمام رحمه الله', size: 417361, len: 104 },
@@ -199,20 +291,44 @@ const RAW_DUAS: Array<{ num: string; title: string; subtitle: string; size: numb
   { num: '21', title: 'الدعاء الحادي والعشرون — دعاء كشف الغم والكرب', subtitle: 'دعاء مؤثر بصوت الإمام', size: 313245, len: 78 },
   { num: '22', title: 'الدعاء الثاني والعشرون — دعاء الإخلاص والقبول', subtitle: 'ابتهال ومناجاة كاملة', size: 487114, len: 122 },
   { num: '23', title: 'الدعاء الثالث والعشرون — سلسلة أدعية ومناجاة مطوّلة', subtitle: 'تسجيل مطوّل (25 دقيقة) من أدعية الإمام', size: 6152530, len: 1538 },
-  { num: '24', title: 'الدعاء الرابع والعشرون — مسك الختام والدعاء الجامع', subtitle: 'دعاء جامع خاشع بصوت الشيخ الشعراوي', size: 352947, len: 88 },
+  { num: '24', title: 'الدعاء الرابع والعشرون — دعاء ما بعد الأذان', subtitle: 'دعاء ما بعد الأذان بصوت الشيخ الشعراوي (موثّق في أرشيف الإنترنت)', size: 352947, len: 68 },
 ];
 
-export const SHAARAWI_DUAS: ShaarawiAudioTrack[] = RAW_DUAS.map((d) => ({
-  id: `shaarawi-dua-${d.num}`,
-  kind: 'dua',
-  category: 'duas',
-  title: d.title,
-  subtitle: d.subtitle,
-  durationSec: d.len,
-  sizeBytes: d.size,
-  url: archiveDownload(DUAS_ID, `sharawy_doaa_${d.num}.mp3`),
-  sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
-}));
+export const SHAARAWI_DUAS: ShaarawiAudioTrack[] = [
+  ...RAW_DUAS.map((d) => ({
+    id: `shaarawi-dua-${d.num}`,
+    kind: 'dua' as const,
+    section: 'duas' as const,
+    category: 'duas' as const,
+    title: d.title,
+    subtitle: d.subtitle,
+    durationSec: d.len,
+    sizeBytes: d.size,
+    url: archiveDownload(DUAS_ID, `sharawy_doaa_${d.num}.mp3`),
+    archiveUrl: `https://archive.org/details/${DUAS_ID}`,
+    sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
+  })),
+  {
+    id: 'shaarawi-dua-25',
+    kind: 'dua',
+    section: 'duas',
+    category: 'duas',
+    title: 'دعاء ختم الأذان للشعراوي',
+    subtitle: 'تسجيل قصير لدعاء ختم الأذان بصوت الإمام رحمه الله',
+    occasion: 'الأذان والصلاة',
+    durationSec: 16,
+    sizeBytes: 65620,
+    url: archiveDownload('hanyelbaik1971_hotmail_201602', 'دعاء ختم الأذان للشعراوي.mp3'),
+    archiveUrl: 'https://archive.org/details/hanyelbaik1971_hotmail_201602',
+    sourceLabel: 'أرشيف الإنترنت (صوت أصلي)',
+  },
+];
+
+export const SHAARAWI_ALL_TRACKS: ShaarawiAudioTrack[] = [
+  ...SHAARAWI_ALL_TAFSEER,
+  ...SHAARAWI_SERIES_TRACKS,
+  ...SHAARAWI_DUAS,
+];
 
 export function formatShaarawiDuration(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds || 0));

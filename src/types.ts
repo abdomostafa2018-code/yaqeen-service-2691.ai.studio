@@ -28,7 +28,11 @@ export type AppRoute =
   | 'shaarawi'
   | 'occasions'
   | 'sunnah'
-  | 'contact';
+  | 'contact'
+  | 'imsakiya'
+  | 'nature-library'
+  | 'occasions-media'
+  | 'downloads';
 
 export type HabitsSubTab = 'prayers' | 'habits' | 'friday' | 'journal' | 'zakat';
 export type CalendarSubTab = 'calendar' | 'occasions' | 'imams' | 'ten-promised';

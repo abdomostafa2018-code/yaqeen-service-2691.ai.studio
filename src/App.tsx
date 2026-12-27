@@ -159,6 +159,16 @@ const SunnahLibraryView = lazy(() => import('./components/SunnahLibraryView').th
 const ContactView = lazy(() => import('./components/ContactView').then((m) => ({ default: m.ContactView })));
 const TawasheehView = lazy(() => import('./components/TawasheehView').then((m) => ({ default: m.TawasheehView })));
 const ShaarawiView = lazy(() => import('./components/ShaarawiView').then((m) => ({ default: m.ShaarawiView })));
+const RamadanImsakiyaView = lazy(() => import('./components/RamadanImsakiyaView').then((m) => ({ default: m.RamadanImsakiyaView })));
+const NatureBackgroundsView = lazy(() => import('./components/NatureBackgroundsView').then((m) => ({ default: m.NatureBackgroundsView })));
+const IslamicOccasionsMediaView = lazy(() => import('./components/IslamicOccasionsMediaView').then((m) => ({ default: m.IslamicOccasionsMediaView })));
+const DownloadsManagerView = lazy(() => import('./components/DownloadsManagerView').then((m) => ({ default: m.DownloadsManagerView })));
+import { AppSidebar } from './components/AppSidebar';
+import {
+  getOfflineMediaBlobUrl,
+  getSelectedNatureBg,
+  type SelectedNatureBg,
+} from './utils/offlineMediaManager';
 import {
   formatTrackDuration,
   TAWASHEEH_TRACKS,
@@ -339,8 +349,47 @@ export default function App() {
     }
   });
   const [showSplash, setShowSplash] = useState(true);
+  const [selectedNatureBg, setSelectedNatureBg] = useState<SelectedNatureBg | null>(() => getSelectedNatureBg());
+  const [selectedNatureBgUrl, setSelectedNatureBgUrl] = useState<string | null>(null);
   const [floatingWidgetTab, setFloatingWidgetTab] = useState<WidgetMode>('ayah');
   const [floatingWidgetIdx, setFloatingWidgetIdx] = useState(0);
+
+  useEffect(() => {
+    const onBgChange = (e: Event) => {
+      const detail = (e as CustomEvent<SelectedNatureBg | null>).detail;
+      setSelectedNatureBg(detail ?? getSelectedNatureBg());
+    };
+    window.addEventListener('yaqeen-nature-bg-changed', onBgChange);
+    return () => window.removeEventListener('yaqeen-nature-bg-changed', onBgChange);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    if (!selectedNatureBg?.fullUrl) {
+      setSelectedNatureBgUrl(null);
+      return;
+    }
+    setSelectedNatureBgUrl(selectedNatureBg.fullUrl);
+    getOfflineMediaBlobUrl(selectedNatureBg.fullUrl)
+      .then((blobUrl) => {
+        if (!active) {
+          if (blobUrl) URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        if (blobUrl) {
+          objectUrl = blobUrl;
+          setSelectedNatureBgUrl(blobUrl);
+        }
+      })
+      .catch(() => {
+        // keep remote URL fallback
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [selectedNatureBg]);
 
   // Auto-rotate floating widget every 12 seconds across all 5 widget modes
   useEffect(() => {
@@ -3216,25 +3265,27 @@ export default function App() {
     return state.currentPage <= 604 && state.lastCompletedDate !== dateKey;
   }, [dateKey, route]);
 
-  const navItems: { id: AppRoute; label: string }[] = [
-    { id: 'home', label: 'الرئيسية' },
-    { id: 'listen', label: 'استمع' },
-    { id: 'tawasheeh', label: 'تواشيح' },
-    { id: 'shaarawi', label: 'الشعراوي' },
-    { id: 'mushaf', label: 'المصحف' },
-    { id: 'sunnah', label: 'السنن' },
-    { id: 'occasions', label: 'المناسبات' },
-    { id: 'hadith-adhkar', label: 'الأذكار' },
-    { id: 'nawawi', label: 'الأربعين' },
-  ];
-
   const activeReciterName =
     currentTrack?.reciterName ??
     allReciters.find((r) => r.id === currentTrack?.reciterId)?.name ??
     '';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8F6F1] text-[#181A18] dark:bg-[#0B110F] dark:text-[#EFECE6] transition-colors">
+    <div className="min-h-screen flex flex-col bg-[#F8F6F1] text-[#181A18] dark:bg-[#0B110F] dark:text-[#EFECE6] transition-colors relative">
+      {/* Subtle optional user-selected nature background (offline-aware) */}
+      {selectedNatureBgUrl && (
+        <div
+          aria-hidden="true"
+          className="fixed inset-0 z-0 pointer-events-none overflow-hidden"
+        >
+          <img
+            src={selectedNatureBgUrl}
+            alt=""
+            className="w-full h-full object-cover opacity-[0.14] dark:opacity-[0.18]"
+          />
+          <div className="absolute inset-0 bg-[#F8F6F1]/65 dark:bg-[#0B110F]/72" />
+        </div>
+      )}
       {/* Lightweight Tap-to-Skip Splash Screen */}
       {showSplash && <SplashScreen onDone={() => setShowSplash(false)} />}
 
@@ -3357,51 +3408,35 @@ export default function App() {
 
       {/* Top Navigation Bar — strict 3-zone single-line contract */}
       <header className="yaqeen-header sticky top-0 z-40 bg-[#F8F6F1]/92 dark:bg-[#0B110F]/92 backdrop-blur-md border-b border-[#181A18]/10 dark:border-white/10">
-        <div className="yaqeen-header-inner max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
-          {/* Zone 1: Custom Yaqeen Emblem + Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => handleNavigate('home')}
-            className="yaqeen-header-brand inline-flex items-center gap-2 whitespace-nowrap shrink-0 group"
-          >
-            <span className="yaqeen-header-logo-wrap relative inline-flex items-center justify-center w-11 h-9 overflow-hidden shrink-0">
-              <img
-                src="/assets/aistudio/1798094135503_624735d2.png"
-                alt="شعار يقين"
-                className="w-11 h-11 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1] transition-transform group-hover:scale-[2.28]"
-              />
-            </span>
-            <span className="yaqeen-header-wordmark font-editorial text-lg sm:text-[22px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3] leading-none">
-              يقين / Yaqeen
-            </span>
-          </button>
-
-          {/* Zone 2: Clean single-line navigation links with NEW badges */}
-          <nav className="hidden lg:flex items-center gap-5 text-sm font-medium">
-            {navItems.map((item) => {
-              const active = route === item.id;
-              const isNew = isBadgeNew(item.id);
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavigate(item.id)}
-                  className={`relative py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1 ${
-                    active
-                      ? 'text-[#14533C] dark:text-[#66C7A3] border-[#14533C] dark:border-[#66C7A3]'
-                      : 'text-[#4F534E] dark:text-[#B4B9B3] border-transparent hover:text-[#181A18] dark:hover:text-white'
-                  }`}
-                >
-                  <span>{item.label}</span>
-                  {isNew && (
-                    <span className="px-1 py-0.2 rounded bg-[#D4B46E] text-[#111A16] text-[8px] font-extrabold leading-tight">
-                      NEW
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+        <div className="yaqeen-header-inner max-w-full mx-auto px-4 sm:px-6 lg:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Zone 1: Top-right mobile Menu button + Custom Yaqeen Emblem + Brand Wordmark */}
+          <div className="flex items-center gap-2.5 min-w-0 shrink-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              className="lg:hidden w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center shrink-0 hover:bg-[#EFECE5] dark:hover:bg-white/10 transition-colors"
+              aria-label={mobileMenuOpen ? 'إغلاق القائمة' : 'فتح القائمة'}
+              title="القائمة"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('home')}
+              className="yaqeen-header-brand inline-flex items-center gap-2 whitespace-nowrap shrink-0 group"
+            >
+              <span className="yaqeen-header-logo-wrap relative inline-flex items-center justify-center w-11 h-9 overflow-hidden shrink-0">
+                <img
+                  src="/assets/aistudio/1798094135503_624735d2.png"
+                  alt="شعار يقين"
+                  className="w-11 h-11 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1] transition-transform group-hover:scale-[2.28]"
+                />
+              </span>
+              <span className="yaqeen-header-wordmark font-editorial text-lg sm:text-[22px] font-bold tracking-normal text-[#14533C] dark:text-[#66C7A3] leading-none">
+                يقين / Yaqeen
+              </span>
+            </button>
+          </div>
 
           {/* Zone 3: Primary action + crisp search/welcome/install/theme/notification icons */}
           <div className="yaqeen-header-actions flex items-center gap-2 shrink-0">
@@ -3479,157 +3514,8 @@ export default function App() {
             >
               صانع البطاقات
             </button>
-
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              className="lg:hidden w-9 h-9 rounded-lg border border-[#181A18]/12 dark:border-white/12 flex items-center justify-center"
-              aria-label="القائمة"
-            >
-              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
-            </button>
           </div>
         </div>
-
-        {/* Mobile Drawer */}
-        {mobileMenuOpen && (
-          <div className="lg:hidden border-t border-[#181A18]/10 dark:border-white/10 bg-[#F8F6F1] dark:bg-[#0F1714] px-4 py-3 space-y-1">
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`w-full text-right px-3 py-2.5 rounded-lg text-sm font-medium flex items-center justify-between ${
-                  route === item.id
-                    ? 'bg-[#14533C] text-white'
-                    : 'hover:bg-[#EFECE5] dark:hover:bg-white/5'
-                }`}
-              >
-                <span>{item.label}</span>
-                {isBadgeNew(item.id) && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#D4B46E] text-[#111A16] text-[9px] font-bold">
-                    NEW
-                  </span>
-                )}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => handleNavigate('cards')}
-              className="w-full text-right px-3 py-2.5 rounded-lg text-sm font-medium text-[#14533C] dark:text-[#66C7A3] hover:bg-[#EFECE5] dark:hover:bg-white/5 flex items-center justify-between"
-            >
-              <span>صانع البطاقات والفيديو الديني</span>
-              {isBadgeNew('cards') && (
-                <span className="px-1.5 py-0.5 rounded bg-[#D4B46E] text-[#111A16] text-[9px] font-bold">NEW</span>
-              )}
-            </button>
-            <div className="pt-2 mt-2 border-t border-[#181A18]/10 dark:border-white/10 grid grid-cols-2 gap-1.5 text-xs">
-              <button type="button" onClick={() => handleNavigate('listen')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
-                <span>استمع للقرآن</span>
-                {isBadgeNew('listen') && (
-                  <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
-                )}
-              </button>
-              <button type="button" onClick={() => handleNavigate('tawasheeh')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
-                <span>تواشيح وابتهالات</span>
-              </button>
-              <button type="button" onClick={() => handleNavigate('shaarawi')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
-                <span>الشيخ الشعراوي</span>
-              </button>
-              <button type="button" onClick={() => handleNavigate('sunnah')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-medium flex items-center justify-between">
-                <span>كتب السنن التسعة</span>
-                {isBadgeNew('sunnah') && (
-                  <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
-                )}
-              </button>
-              <button type="button" onClick={() => handleNavigate('occasions')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5 flex items-center justify-between">
-                <span>المناسبات القادمة</span>
-                {isBadgeNew('occasions') && (
-                  <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
-                )}
-              </button>
-              <button type="button" onClick={() => handleNavigate('quran-quiz')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5 flex items-center justify-between">
-                <span>اختبار القرآن</span>
-                {isBadgeNew('quran-quiz') && (
-                  <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
-                )}
-              </button>
-              <button type="button" onClick={() => handleNavigate('widget')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5 flex items-center justify-between">
-                <span>ويدجت الشاشة</span>
-                {isBadgeNew('widget') && (
-                  <span className="text-[8px] font-bold px-1 rounded bg-[#D4B46E] text-[#111A16]">NEW</span>
-                )}
-              </button>
-              <button type="button" onClick={() => handleNavigate('prayer-guide')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                الصلاة والقبلة
-              </button>
-              <button type="button" onClick={() => handleNavigate('stories')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                القصص الدينية
-              </button>
-              <button type="button" onClick={() => handleNavigate('habits')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                عاداتي والزكاة
-              </button>
-              <button type="button" onClick={() => handleNavigate('calendar')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                التقويم والأئمة
-              </button>
-              <button type="button" onClick={() => handleNavigate('ask-ai')} className="text-right px-3 py-2 rounded-lg bg-[#14533C]/8 text-[#14533C] dark:text-[#66C7A3] font-medium">
-                اسأل يقين
-              </button>
-              <button type="button" onClick={() => handleNavigate('mosques')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                مساجد قريبة
-              </button>
-              <button type="button" onClick={() => handleNavigate('radio')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                راديو القرآن
-              </button>
-              <button type="button" onClick={() => handleNavigate('tasbih')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                المسبحة الإلكترونية
-              </button>
-              <button type="button" onClick={() => handleNavigate('ramadan-quiz')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                مسابقة رمضان
-              </button>
-              <button type="button" onClick={() => handleNavigate('khatmah')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                تحدي الختمة
-              </button>
-              <button type="button" onClick={() => handleNavigate('contact')} className="text-right px-3 py-2 rounded-lg bg-[#F8F6F1] dark:bg-white/5">
-                تواصل معنا
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  setWhatsNewOpen(true);
-                }}
-                className="col-span-2 text-right px-3 py-2 rounded-lg bg-[#D1BC94]/22 border border-[#9A7D43]/35 text-[#184534] dark:text-[#E8D8B5] font-semibold inline-flex items-center justify-between gap-2"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Sparkles className="w-4 h-4" />
-                  <span>أضفنا إيه جديد · إصدار {APP_VERSION}</span>
-                </span>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#184534] text-[#F5F1E6] dark:bg-[#D1BC94] dark:text-[#0F241B]">
-                  جديد
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMobileMenuOpen(false);
-                  openSettingsDrawer();
-                }}
-                className="col-span-2 text-right px-3 py-2.5 rounded-lg bg-[#14533C]/10 text-[#14533C] dark:text-[#66C7A3] font-semibold inline-flex items-center justify-between gap-2"
-              >
-                <span className="inline-flex items-center gap-2">
-                  <Settings className="w-4 h-4" />
-                  <span>الإعدادات (تفعيل الأذان · صلِّ على محمد · أخرى)</span>
-                </span>
-                {hasNewSettings && (
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#E2C27A] text-[#1A160B]">
-                    جديد
-                  </span>
-                )}
-              </button>
-            </div>
-          </div>
-        )}
       </header>
 
       {updateBannerOpen && (
@@ -3718,6 +3604,24 @@ export default function App() {
         </div>
       ) : null}
 
+      {/* RTL Shell: Sticky Right Sidebar (Desktop) / Drawer (Mobile) + Main Content Column */}
+      <div className="relative z-10 flex flex-1 min-w-0">
+        <AppSidebar
+          route={route}
+          prayerGuideTab={prayerGuideTab}
+          habitsTab={habitsTab}
+          calendarTab={calendarTab}
+          hadithTab={hadithTab}
+          mobileOpen={mobileMenuOpen}
+          onCloseMobile={() => setMobileMenuOpen(false)}
+          onNavigate={handleNavigate}
+          onOpenSerenity={() => setSerenityOpen(true)}
+          onOpenSettings={openSettingsDrawer}
+          onOpenWhatsNew={() => setWhatsNewOpen(true)}
+          isBadgeNew={isBadgeNew}
+        />
+
+        <div className="flex-1 min-w-0 flex flex-col">
       {/* Main Content */}
       <main
         className={`yaqeen-main flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-9 ${
@@ -4006,6 +3910,23 @@ export default function App() {
 
         {route === 'shaarawi' && <ShaarawiView />}
 
+        {route === 'imsakiya' && (
+          <RamadanImsakiyaView
+            now={now}
+            selectedCity={selectedCity}
+            onSelectCity={setSelectedCity}
+            methodId={methodId}
+            onSelectMethod={setMethodId}
+            hijriOffset={hijriOffset}
+          />
+        )}
+
+        {route === 'nature-library' && <NatureBackgroundsView />}
+
+        {route === 'occasions-media' && <IslamicOccasionsMediaView />}
+
+        {route === 'downloads' && <DownloadsManagerView onNavigate={handleNavigate} />}
+
         {route === 'occasions' && (
           <UpcomingOccasionsView
             now={now}
@@ -4107,7 +4028,7 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Clean Minimal Footer */}
+      {/* Clean Minimal Footer (All navigation links moved to the RTL sidebar & top-right Menu drawer) */}
       <footer className="border-t border-[#181A18]/10 dark:border-white/10 py-6 mt-8">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
           <div className="flex items-center gap-2">
@@ -4124,110 +4045,6 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span>رفيقك اليومي في الصلاة والعادات الصالحة</span>
           </div>
-          <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2">
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'steps' })} className="hover:underline">
-              تعليم الصلاة
-            </button>
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'qibla' })} className="hover:underline">
-              اتجاه القبلة
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'prayers' })} className="hover:underline">
-              متابعة الصلوات
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'zakat' })} className="hover:underline">
-              حاسبة الزكاة
-            </button>
-            <button type="button" onClick={() => handleNavigate('mushaf')} className="hover:underline">
-              المصحف
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hadith' })} className="hover:underline">
-              الأحاديث
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'hisn' })} className="hover:underline">
-              حصن المسلم والأذكار
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'asma' })} className="hover:underline">
-              أسماء الله الحسنى
-            </button>
-            <button type="button" onClick={() => handleNavigate('hadith-adhkar', { hadithTab: 'ruqyah' })} className="hover:underline">
-              الرقية الشرعية
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'friday' })} className="hover:underline">
-              يوم الجمعة
-            </button>
-            <button type="button" onClick={() => handleNavigate('stories')} className="hover:underline">
-              القصص الدينية
-            </button>
-            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'ten-promised' })} className="hover:underline">
-              العشرة المبشرون
-            </button>
-            <button type="button" onClick={() => handleNavigate('calendar', { calendarTab: 'imams' })} className="hover:underline">
-              الأئمة الأربعة
-            </button>
-            <button type="button" onClick={() => handleNavigate('prayer-guide', { prayerGuideTab: 'umrah' })} className="hover:underline">
-              العمرة والطواف
-            </button>
-            <button type="button" onClick={() => handleNavigate('habits', { habitsTab: 'journal' })} className="hover:underline">
-              دفتر الدعاء
-            </button>
-            <button type="button" onClick={() => setSerenityOpen(true)} className="hover:underline">
-              غرفة السكينة
-            </button>
-            <button type="button" onClick={() => handleNavigate('ask-ai')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">
-              اسأل يقين
-            </button>
-            <button type="button" onClick={() => handleNavigate('mosques')} className="hover:underline">
-              مساجد قريبة
-            </button>
-            <button type="button" onClick={() => handleNavigate('radio')} className="hover:underline">
-              راديو القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('tasbih')} className="hover:underline">
-              المسبحة الإلكترونية
-            </button>
-            <button type="button" onClick={() => handleNavigate('ramadan-quiz')} className="hover:underline">
-              مسابقة رمضان
-            </button>
-            <button type="button" onClick={() => handleNavigate('khatmah')} className="hover:underline">
-              تحدي الختمة
-            </button>
-            <button type="button" onClick={() => handleNavigate('learn')} className="hover:underline">
-              تعلّم القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('nawawi')} className="hover:underline">
-              الأربعين النووية
-            </button>
-            <button type="button" onClick={() => handleNavigate('tools')} className="hover:underline">
-              الأدوات القرآنية
-            </button>
-            <button type="button" onClick={() => handleNavigate('quran-quiz')} className="hover:underline">
-              اختبار القرآن
-            </button>
-            <button type="button" onClick={() => handleNavigate('deceased')} className="hover:underline">
-              الدعاء للمتوفي
-            </button>
-            <button type="button" onClick={() => handleNavigate('widget')} className="hover:underline">
-              ويدجت الشاشة
-            </button>
-          </div>
-        </div>
-
-        {/* Bottom Legal & Sitemap Row */}
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 mt-5 pt-4 border-t border-[#181A18]/8 dark:border-white/8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-          <div className="flex flex-wrap items-center justify-center gap-4">
-            <button type="button" onClick={() => handleNavigate('sitemap')} className="hover:underline font-medium">
-              خريطة الموقع
-            </button>
-            <button type="button" onClick={() => handleNavigate('privacy')} className="hover:underline font-medium">
-              الخصوصية
-            </button>
-            <button type="button" onClick={() => handleNavigate('terms')} className="hover:underline font-medium">
-              الشروط والأحكام
-            </button>
-            <button type="button" onClick={() => handleNavigate('contact')} className="hover:underline font-medium text-[#14533C] dark:text-[#66C7A3]">
-              تواصل معنا
-            </button>
-          </div>
           <div>كل الحقوق محفوظة لموقع يقين / Yaqeen</div>
         </div>
       </footer>
@@ -4236,6 +4053,8 @@ export default function App() {
       <div className="yaqeen-bottom-notice max-w-4xl mx-auto px-4 sm:px-6 mt-10 mb-10">
         <div className="rounded-2xl bg-white dark:bg-[#111916] border border-[#14533C]/18 dark:border-[#66C7A3]/20 px-5 py-4 text-center text-xs sm:text-sm leading-7 text-[#3E4A44] dark:text-[#C5D1CB] shadow-sm">
           هذا الموقع لوجه الله، لا نضع إعلانات مدفوعة أو إعلانات تجارية لطرف ثالث، لا نقبل التبرعات بأي شكل من الأشكال، نرجو منكم الدعاء للقائمين على الموقع
+        </div>
+      </div>
         </div>
       </div>
 

@@ -30,6 +30,8 @@ import {
   Settings,
   Headphones,
 } from 'lucide-react';
+import { NATURE_BACKGROUNDS } from '../data/natureBackgroundsData';
+import { ISLAMIC_OCCASION_MEDIA } from '../data/islamicOccasionsMediaData';
 import type {
   AppRoute,
   CalculationMethodId,
@@ -1019,292 +1021,360 @@ export function HomeView({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {[
-            {
-              badgeId: 'listen',
-              title: 'استمع للقرآن الكريم',
-              desc: 'جميع قراء مصر والسعودية والشيخ محمد عبادة (المصحف كاملاً ١١٤ سورة) بتشغيل صوتي فوري.',
-              icon: Radio,
-              isNew: checkNew('listen'),
-              action: () => onNavigate('listen'),
-            },
-            {
-              badgeId: 'tawasheeh',
-              title: 'تواشيح وابتهالات',
-              desc: 'ابتهالات وتواشيح كاملة للشيخ نصر الدين طوبار والشيخ سيد النقشبندي مع إمكانية التحميل والاستماع بدون نت.',
-              icon: Headphones,
-              isNew: true,
-              action: () => onNavigate('tawasheeh'),
-            },
-            {
-              badgeId: 'shaarawi',
-              title: 'الشيخ محمد متولي الشعراوي',
-              desc: 'سيرة كاملة لإمام الدعاة مع خواطره ودروسه في تفسير القرآن الكريم وأدعيته المختارة بصوت واضح.',
-              icon: BookOpen,
-              isNew: true,
-              action: () => onNavigate('shaarawi'),
-            },
-            {
-              badgeId: 'occasions',
-              title: 'المناسبات القادمة',
-              desc: 'قسم مستقل للمناسبات الإسلامية باليوم والساعة والدقيقة والثانية مع ضبط فرق الرؤية حسب بلدك أو يدوياً.',
-              icon: Calendar,
-              isNew: checkNew('occasions'),
-              action: () => onNavigate('occasions'),
-            },
-            {
-              badgeId: 'sunnah',
-              title: 'كتب السنن النبوية (التسعة)',
-              desc: 'البخاري، مسلم، أبي داوود، الترمذي، النسائي، ابن ماجه، مالك، أحمد، والدارمي مع إحصائيات وفهرس القراءة.',
-              icon: BookOpen,
-              isNew: checkNew('sunnah'),
-              action: () => onNavigate('sunnah'),
-            },
-            {
-              badgeId: 'nawawi',
-              title: 'الأربعين النووية',
-              desc: 'نصّ الأحاديث النبوية مع شرحها وترجمة راويها، والاستماع الصوتي وروابط الشرح المرئي في تصميم مريح للقراءة.',
-              icon: BookOpen,
-              isNew: checkNew('nawawi'),
-              action: () => onNavigate('nawawi'),
-            },
-            {
-              badgeId: 'learn',
-              title: 'تعلم القرآن الكريم',
-              desc: 'خطط تعلم وحفظ القرآن الكريم بتتبع التقدم ومواضيع القرآن الكريم المرتّبة.',
-              icon: BookOpen,
-              isNew: checkNew('learn'),
-              action: () => onNavigate('learn'),
-            },
-            {
-              badgeId: 'tools',
-              title: 'أدوات القرآن والمعرفة',
-              desc: 'اختبار الحفظ، تعليم القرآن للأطفال، فتاوى وأحكام، إحصائيات القرآن، قواعد التجويد، سجدات التلاوة، ودعاء ختم القرآن.',
-              icon: Sparkles,
-              isNew: checkNew('tools'),
-              action: () => onNavigate('tools'),
-            },
-            {
-              badgeId: 'quran-quiz',
-              title: 'اختبر معلوماتك في القرآن الكريم',
-              desc: 'اختبار تفاعلي من ٥ إلى ٥٠ سؤالاً متجدداً بمستويات سهل ومتوسط وصعب مع الرقم المرجعي لكل سؤال.',
-              icon: Trophy,
-              isNew: checkNew('quran-quiz'),
-              action: () => onNavigate('quran-quiz'),
-            },
-            {
-              badgeId: 'deceased',
-              title: 'الدعاء للمتوفي والصدقة الجارية',
-              desc: 'أنشئ بطاقة صدقة جارية للمتوفي مع أدعية وختمة قرآن وصورة اختيارية جاهزة للمشاركة والنشر.',
-              icon: Heart,
-              isNew: checkNew('deceased'),
-              action: () => onNavigate('deceased'),
-            },
-            {
-              badgeId: 'widget',
-              title: 'ويدجت يقين للشاشة',
-              desc: 'معاينة ويدجت آيات وأدعية وأذكار متجددة مع إمكانية تثبيت ويدجت مصغّر عائم وطريقة إضافته للشاشة الرئيسية.',
-              icon: Star,
-              isNew: checkNew('widget'),
-              action: () => onNavigate('widget'),
-            },
-            {
-              badgeId: 'settings',
-              title: 'الإعدادات والتنبيهات',
-              desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، النفحات القرآنية كل ٥ ساعات، والتحديثات.',
-              icon: Settings,
-              isNew: checkNew('settings'),
-              action: onOpenSettings,
-            },
-            {
-              title: 'اسأل يقين',
-              desc: 'محادثة مفتوحة ومتواصلة في القرآن والعبادات والأذكار والسيرة مع حفظ سجل المحادثة تلقائياً.',
-              icon: Sparkles,
-              action: () => onNavigate('ask-ai'),
-            },
-            {
-              title: 'مساجد قريبة منك',
-              desc: 'خريطة تفاعلية تعرض أقرب المساجد إلى موقعك الحالي أو مدينتك مع المسافة وروابط الاتجاهات المباشرة.',
-              icon: MapPin,
-              action: () => onNavigate('mosques'),
-            },
-            {
-              title: 'راديو القرآن الكريم',
-              desc: 'بث مباشر متواصل لإذاعة القرآن الكريم من القاهرة (مصر) ومن المملكة العربية السعودية.',
-              icon: Radio,
-              action: () => onNavigate('radio'),
-            },
-            {
-              title: 'المسبحة الإلكترونية',
-              desc: 'سبّح بهدوء مع حلقة تقدم تفاعلية واهتزاز لطيف وحفظ إجمالي أذكارك اليومية والكليّة تلقائياً.',
-              icon: CircleDot,
-              action: () => onNavigate('tasbih'),
-            },
-            {
-              title: 'مسابقة رمضان اليومية',
-              desc: 'سؤال جديد كل يوم في القرآن والسيرة وأحكام الصيام مع الشرح العلمي وحفظ نقاطك.',
-              icon: Award,
-              action: () => onNavigate('ramadan-quiz'),
-            },
-            {
-              title: 'تعليم الصلاة والطهارة الشامل',
-              desc: 'ألفاظ الأذان والإقامة وردّ السامع والدعاء المأثور بعد الأذان مكتوبةً، ضمن دليل الصلاة والطهارة الكامل.',
-              icon: Compass,
-              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'adhan' }),
-            },
-            {
-              title: 'تحدي الختمة القرآنية',
-              desc: 'خطتك اليومية للختمة مع شارات الإنجاز وتنبيه الورد الفائت وإمكانية مشاركة تقدمك.',
-              icon: Trophy,
-              action: () => onNavigate('khatmah'),
-            },
-            {
-              title: 'صفة الصلاة والوضوء خطوة بخطوة',
-              desc: 'صفة الصلاة خطوة بخطوة، الصلوات الخمس وأوقات النهي، الوضوء والتيمم والغسل والمسح على الخفين، المسافر والمريض، الجماعة والمسبوق، التوبة، الجنازة، العيدين، الوتر، الاستخارة، الكسوف، الاستسقاء.',
-              icon: Compass,
-              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'steps' }),
-            },
-            {
-              title: 'بوصلة القبلة الدقيقة',
-              desc: 'حدد اتجاه الكعبة المشرفة فلكياً بدون إنترنت مع حساب المسافة والزاوية ودعم حساس بوصلة الهاتف وGPS.',
-              icon: Compass,
-              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'qibla' }),
-            },
-            {
-              title: 'متابعة الصلوات اليومية',
-              desc: 'سجّل صلواتك الخمس يومياً (جماعة، في وقتها، أو قضاء) وتابع نسبة التزامك خلال آخر ٧ أيام.',
-              icon: CalendarCheck2,
-              action: () => onNavigate('habits', { habitsTab: 'prayers' }),
-            },
-            {
-              title: 'حاسبة الزكاة الشرعية',
-              desc: 'احسب نصاب الزكاة ومقدارها (٢٫٥٪) للنقود والذهب (٢٤/٢١/١٨) والفضة وعروض التجارة بعد خصم الديون.',
-              icon: Calculator,
-              action: () => onNavigate('habits', { habitsTab: 'zakat' }),
-            },
-            {
-              title: 'المصحف والصوتيات',
-              desc: 'المصحف الشريف كاملاً (١١٤ سورة · ٣٠ جزءاً · ٦٠٤ صفحات) بخط عثماني، مع تلاوات مئات القراء وصوت مباشر لكل آية.',
-              icon: BookOpen,
-              action: () => onNavigate('mushaf'),
-            },
-            {
-              title: 'أسماء الله الحسنى',
-              desc: 'الأسماء التسعة والتسعون مشكولةً مع بيان معانيها وإمكانية البحث السريع وتصميم بطاقة لأي اسم.',
-              icon: Star,
-              action: () => onNavigate('hadith-adhkar', { hadithTab: 'asma' }),
-            },
-            {
-              title: 'صحيح البخاري ومسلم',
-              desc: 'أحاديث صحيحة مختارة ومبوّبة مع مفضلة وبحث، وإمكانية جلب أي حديث برقمِه وحفظه دون إنترنت.',
-              icon: BookOpen,
-              action: () => onNavigate('hadith-adhkar', { hadithTab: 'hadith' }),
-            },
-            {
-              title: 'حصن المسلم والأذكار والأدعية',
-              desc: 'أذكار الصباح والمساء وبعد الصلاة والنوم بعدّاد تفاعلي، حصن المسلم مبوباً، الأدعية الجامعة، والمسبحة.',
-              icon: HeartHandshake,
-              action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
-            },
-            {
-              title: 'الرقية الشرعية الشاملة',
-              desc: 'ضوابط الرقية الشرعية وآياتها مع فتح مباشر في المصحف، والأدعية النبوية الصحيحة بعدّاد تكرار تفاعلي.',
-              icon: Star,
-              action: () => onNavigate('hadith-adhkar', { hadithTab: 'ruqyah' }),
-            },
-            {
-              title: 'دفتر الدعاء والمحاسبة اليومية',
-              desc: 'احفظ أدعيتك الخاصة مع أرشيف «استُجيب بفضل الله»، ونِعَمك وخواطر التدبر بخصوصية تامة على جهازك.',
-              icon: Heart,
-              action: () => onNavigate('habits', { habitsTab: 'journal' }),
-            },
-            {
-              title: 'العمرة والطواف التفاعلي',
-              desc: 'دليل مناسك العمرة خطوة بخطوة مع عدّاد الأشواط السبعة للطواف والسعي وأذكار كل شوط.',
-              icon: Compass,
-              action: () => onNavigate('prayer-guide', { prayerGuideTab: 'umrah' }),
-            },
-            {
-              title: 'غرفة السكينة والذكر',
-              desc: 'جلسات تنفّس هادئ مع الذكر ومؤقت ومزج أصوات المطر والنسيم والأمواج دون إنترنت.',
-              icon: Wind,
-              action: onOpenSerenity,
-            },
-            {
-              title: 'عاداتي ويوم الجمعة',
-              desc: 'تذكير الصدقة، متابعة شرب الماء، مواعيد الأدوية التي تكتبها بنفسك، عاداتك المخصصة، وقائمة عبادات يوم الجمعة.',
-              icon: HeartHandshake,
-              action: () => onNavigate('habits', { habitsTab: 'habits' }),
-            },
-            {
-              title: 'التقويم الهجري والمناسبات',
-              desc: 'تقويم هجري وميلادي مزدوج يتحدث تلقائياً مع أيام الصيام المستحبة والمناسبات الدينية والعد التنازلي لها.',
-              icon: Calendar,
-              action: () => onNavigate('calendar', { calendarTab: 'calendar' }),
-            },
-            {
-              title: 'الأئمة الأربعة وكتبهم',
-              desc: 'سير ومناقب الأئمة الأربعة: أبو حنيفة، مالك، الشافعي، وأحمد بن حنبل، مع قائمة كتب ومؤلفات كل إمام.',
-              icon: BookOpen,
-              action: () => onNavigate('calendar', { calendarTab: 'imams' }),
-            },
-            {
-              title: 'العشرة المبشرون بالجنة',
-              desc: 'قسم مستقل لسير ومناقب ومواقف العشرة المبشرين بالجنة رضي الله عنهم مع حديث البشارة.',
-              icon: BookOpen,
-              action: () => onNavigate('calendar', { calendarTab: 'ten-promised' }),
-            },
-            {
-              title: 'القصص الدينية الكاملة',
-              desc: 'قصص الأنبياء، قصص القرآن، السيرة والصحابة، وعِبر نبوية كاملة مع الدروس المستفادة وتتبع القراءة.',
-              icon: BookOpen,
-              action: () => onNavigate('stories'),
-            },
-            {
-              title: 'صانع البطاقات والفيديو',
-              desc: 'أنشئ وحمّل صورة دينية أو مقطع فيديو متحركاً بآية قرآنية أو دعاء بخلفية وزخارف وخطوط أنيقة.',
-              icon: Palette,
-              action: () => onNavigate('cards'),
-            },
-          ].map((item) => {
-            const Icon = item.icon;
-            return (
-              <button
-                key={item.title}
-                type="button"
-                onClick={() => {
-                  if ('badgeId' in item && typeof item.badgeId === 'string') {
-                    onMarkBadgeSeen?.(item.badgeId);
-                  }
-                  item.action();
-                }}
-                className="group text-right rounded-2xl bg-white dark:bg-[#121A17] border border-[#181A18]/10 dark:border-white/10 p-6 hover:border-[#14533C]/40 dark:hover:border-[#5DC69F]/40 transition-colors flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="w-10 h-10 rounded-xl bg-[#14533C]/10 dark:bg-[#5DC69F]/15 text-[#14533C] dark:text-[#66C7A3] flex items-center justify-center">
-                      <Icon className="w-5 h-5" />
+          {(() => {
+            const mediaThumbById = new Map<string, string>();
+            for (const m of ISLAMIC_OCCASION_MEDIA) mediaThumbById.set(m.id, m.thumbUrl);
+            for (const m of NATURE_BACKGROUNDS) mediaThumbById.set(m.id, m.thumbUrl);
+            const fallbackThumb = mediaThumbById.get('isl-mawlid-04') ?? '';
+
+            return [
+              {
+                badgeId: 'imsakiya',
+                imageId: 'isl-ramadan-05',
+                title: 'إمساكية رمضان',
+                desc: 'جدول الشهر كاملاً بمواقيت الإمساك والسحور والإفطار والصلوات مع عدّاد تنازلي وحفظ ومشاركة وتحميل CSV.',
+                icon: Moon,
+                isNew: true,
+                action: () => onNavigate('imsakiya'),
+              },
+              {
+                badgeId: 'listen',
+                imageId: 'isl-friday-02',
+                title: 'استمع للقرآن الكريم',
+                desc: 'جميع قراء مصر والسعودية والشيخ محمد عبادة (المصحف كاملاً ١١٤ سورة) بتشغيل صوتي فوري.',
+                icon: Radio,
+                isNew: checkNew('listen'),
+                action: () => onNavigate('listen'),
+              },
+              {
+                badgeId: 'tawasheeh',
+                imageId: 'isl-qadr-10',
+                title: 'تواشيح وابتهالات',
+                desc: 'ابتهالات وتواشيح كاملة للشيخ نصر الدين طوبار والشيخ سيد النقشبندي مع إمكانية التحميل والاستماع بدون نت.',
+                icon: Headphones,
+                isNew: true,
+                action: () => onNavigate('tawasheeh'),
+              },
+              {
+                badgeId: 'shaarawi',
+                imageId: 'isl-friday-03',
+                title: 'الشيخ محمد متولي الشعراوي',
+                desc: 'موسوعة شاملة لسيرة إمام الدعاة وخواطره وتفسيره للقرآن وسلاسله ودروسه وأدعيته الصوتية الموثقة.',
+                icon: BookOpen,
+                isNew: true,
+                action: () => onNavigate('shaarawi'),
+              },
+              {
+                badgeId: 'occasions',
+                imageId: 'isl-eid-fitr-04',
+                title: 'المناسبات القادمة',
+                desc: 'قسم مستقل للمناسبات الإسلامية باليوم والساعة والدقيقة والثانية مع ضبط فرق الرؤية حسب بلدك أو يدوياً.',
+                icon: Calendar,
+                isNew: checkNew('occasions'),
+                action: () => onNavigate('occasions'),
+              },
+              {
+                badgeId: 'sunnah',
+                imageId: 'isl-mawlid-03',
+                title: 'كتب السنن النبوية (التسعة)',
+                desc: 'البخاري، مسلم، أبي داوود، الترمذي، النسائي، ابن ماجه، مالك، أحمد، والدارمي مع إحصائيات وفهرس القراءة.',
+                icon: BookOpen,
+                isNew: checkNew('sunnah'),
+                action: () => onNavigate('sunnah'),
+              },
+              {
+                badgeId: 'nawawi',
+                imageId: 'isl-hijrah-01',
+                title: 'الأربعين النووية',
+                desc: 'نصّ الأحاديث النبوية مع شرحها وترجمة راويها، والاستماع الصوتي وروابط الشرح المرئي في تصميم مريح للقراءة.',
+                icon: BookOpen,
+                isNew: checkNew('nawawi'),
+                action: () => onNavigate('nawawi'),
+              },
+              {
+                badgeId: 'learn',
+                imageId: 'isl-other-04',
+                title: 'تعلم القرآن الكريم',
+                desc: 'خطط تعلم وحفظ القرآن الكريم بتتبع التقدم ومواضيع القرآن الكريم المرتّبة.',
+                icon: BookOpen,
+                isNew: checkNew('learn'),
+                action: () => onNavigate('learn'),
+              },
+              {
+                badgeId: 'tools',
+                imageId: 'isl-isra-04',
+                title: 'أدوات القرآن والمعرفة',
+                desc: 'اختبار الحفظ، تعليم القرآن للأطفال، فتاوى وأحكام، إحصائيات القرآن، قواعد التجويد، سجدات التلاوة، ودعاء ختم القرآن.',
+                icon: Sparkles,
+                isNew: checkNew('tools'),
+                action: () => onNavigate('tools'),
+              },
+              {
+                badgeId: 'quran-quiz',
+                imageId: 'isl-friday-04',
+                title: 'اختبر معلوماتك في القرآن الكريم',
+                desc: 'اختبار تفاعلي من ٥ إلى ٥٠ سؤالاً متجدداً بمستويات سهل ومتوسط وصعب مع الرقم المرجعي لكل سؤال.',
+                icon: Trophy,
+                isNew: checkNew('quran-quiz'),
+                action: () => onNavigate('quran-quiz'),
+              },
+              {
+                badgeId: 'deceased',
+                imageId: 'nat-sky-01',
+                title: 'الدعاء للمتوفي والصدقة الجارية',
+                desc: 'أنشئ بطاقة صدقة جارية للمتوفي مع أدعية وختمة قرآن وصورة اختيارية جاهزة للمشاركة والنشر.',
+                icon: Heart,
+                isNew: checkNew('deceased'),
+                action: () => onNavigate('deceased'),
+              },
+              {
+                badgeId: 'widget',
+                imageId: 'nat-mountain-12',
+                title: 'ويدجت يقين للشاشة',
+                desc: 'معاينة ويدجت آيات وأدعية وأذكار متجددة مع إمكانية تثبيت ويدجت مصغّر عائم وطريقة إضافته للشاشة الرئيسية.',
+                icon: Star,
+                isNew: checkNew('widget'),
+                action: () => onNavigate('widget'),
+              },
+              {
+                badgeId: 'settings',
+                imageId: 'nat-lake-01',
+                title: 'الإعدادات والتنبيهات',
+                desc: 'تفعيل صوت الأذان واختيار المؤذن، تذكير «صلِّ على محمد ﷺ»، الاستغفار، النفحات القرآنية كل ٥ ساعات، والتحديثات.',
+                icon: Settings,
+                isNew: checkNew('settings'),
+                action: onOpenSettings,
+              },
+              {
+                imageId: 'isl-other-05',
+                title: 'اسأل يقين',
+                desc: 'محادثة مفتوحة ومتواصلة في القرآن والعبادات والأذكار والسيرة مع حفظ سجل المحادثة تلقائياً.',
+                icon: Sparkles,
+                action: () => onNavigate('ask-ai'),
+              },
+              {
+                imageId: 'isl-hijrah-07',
+                title: 'مساجد قريبة منك',
+                desc: 'خريطة تفاعلية تعرض أقرب المساجد إلى موقعك الحالي أو مدينتك مع المسافة وروابط الاتجاهات المباشرة.',
+                icon: MapPin,
+                action: () => onNavigate('mosques'),
+              },
+              {
+                imageId: 'isl-friday-05',
+                title: 'راديو القرآن الكريم',
+                desc: 'بث مباشر متواصل لإذاعة القرآن الكريم من القاهرة (مصر) ومن المملكة العربية السعودية.',
+                icon: Radio,
+                action: () => onNavigate('radio'),
+              },
+              {
+                imageId: 'nat-garden-13',
+                title: 'المسبحة الإلكترونية',
+                desc: 'سبّح بهدوء مع حلقة تقدم تفاعلية واهتزاز لطيف وحفظ إجمالي أذكارك اليومية والكليّة تلقائياً.',
+                icon: CircleDot,
+                action: () => onNavigate('tasbih'),
+              },
+              {
+                imageId: 'isl-ramadan-02',
+                title: 'مسابقة رمضان اليومية',
+                desc: 'سؤال جديد كل يوم في القرآن والسيرة وأحكام الصيام مع الشرح العلمي وحفظ نقاطك.',
+                icon: Award,
+                action: () => onNavigate('ramadan-quiz'),
+              },
+              {
+                imageId: 'isl-mawlid-04',
+                title: 'تعليم الصلاة والطهارة الشامل',
+                desc: 'ألفاظ الأذان والإقامة وردّ السامع والدعاء المأثور بعد الأذان مكتوبةً، ضمن دليل الصلاة والطهارة الكامل.',
+                icon: Compass,
+                action: () => onNavigate('prayer-guide', { prayerGuideTab: 'adhan' }),
+              },
+              {
+                imageId: 'isl-ramadan-09',
+                title: 'تحدي الختمة القرآنية',
+                desc: 'خطتك اليومية للختمة مع شارات الإنجاز وتنبيه الورد الفائت وإمكانية مشاركة تقدمك.',
+                icon: Trophy,
+                action: () => onNavigate('khatmah'),
+              },
+              {
+                imageId: 'isl-arafah-05',
+                title: 'صفة الصلاة والوضوء خطوة بخطوة',
+                desc: 'صفة الصلاة خطوة بخطوة، الصلوات الخمس وأوقات النهي، الوضوء والتيمم والغسل والمسح على الخفين، المسافر والمريض، الجماعة والمسبوق، التوبة، الجنازة، العيدين، الوتر، الاستخارة، الكسوف، الاستسقاء.',
+                icon: Compass,
+                action: () => onNavigate('prayer-guide', { prayerGuideTab: 'steps' }),
+              },
+              {
+                imageId: 'isl-dhul-hijjah-06',
+                title: 'بوصلة القبلة الدقيقة',
+                desc: 'حدد اتجاه الكعبة المشرفة فلكياً بدون إنترنت مع حساب المسافة والزاوية ودعم حساس بوصلة الهاتف وGPS.',
+                icon: Compass,
+                action: () => onNavigate('prayer-guide', { prayerGuideTab: 'qibla' }),
+              },
+              {
+                imageId: 'isl-eid-adha-12',
+                title: 'متابعة الصلوات اليومية',
+                desc: 'سجّل صلواتك الخمس يومياً (جماعة، في وقتها، أو قضاء) وتابع نسبة التزامك خلال آخر ٧ أيام.',
+                icon: CalendarCheck2,
+                action: () => onNavigate('habits', { habitsTab: 'prayers' }),
+              },
+              {
+                imageId: 'nat-landscape-05',
+                title: 'حاسبة الزكاة الشرعية',
+                desc: 'احسب نصاب الزكاة ومقدارها (٢٫٥٪) للنقود والذهب (٢٤/٢١/١٨) والفضة وعروض التجارة بعد خصم الديون.',
+                icon: Calculator,
+                action: () => onNavigate('habits', { habitsTab: 'zakat' }),
+              },
+              {
+                imageId: 'isl-other-02',
+                title: 'المصحف والصوتيات',
+                desc: 'المصحف الشريف كاملاً (١١٤ سورة · ٣٠ جزءاً · ٦٠٤ صفحات) بخط عثماني، مع تلاوات مئات القراء وصوت مباشر لكل آية.',
+                icon: BookOpen,
+                action: () => onNavigate('mushaf'),
+              },
+              {
+                imageId: 'isl-other-03',
+                title: 'أسماء الله الحسنى',
+                desc: 'الأسماء التسعة والتسعون مشكولةً مع بيان معانيها وإمكانية البحث السريع وتصميم بطاقة لأي اسم.',
+                icon: Star,
+                action: () => onNavigate('hadith-adhkar', { hadithTab: 'asma' }),
+              },
+              {
+                imageId: 'isl-mawlid-05',
+                title: 'صحيح البخاري ومسلم',
+                desc: 'أحاديث صحيحة مختارة ومبوّبة مع مفضلة وبحث، وإمكانية جلب أي حديث برقمِه وحفظه دون إنترنت.',
+                icon: BookOpen,
+                action: () => onNavigate('hadith-adhkar', { hadithTab: 'hadith' }),
+              },
+              {
+                imageId: 'nat-forest-01',
+                title: 'حصن المسلم والأذكار والأدعية',
+                desc: 'أذكار الصباح والمساء وبعد الصلاة والنوم بعدّاد تفاعلي، حصن المسلم مبوباً، الأدعية الجامعة، والمسبحة.',
+                icon: HeartHandshake,
+                action: () => onNavigate('hadith-adhkar', { hadithTab: 'adhkar' }),
+              },
+              {
+                imageId: 'nat-river-04',
+                title: 'الرقية الشرعية الشاملة',
+                desc: 'ضوابط الرقية الشرعية وآياتها مع فتح مباشر في المصحف، والأدعية النبوية الصحيحة بعدّاد تكرار تفاعلي.',
+                icon: Star,
+                action: () => onNavigate('hadith-adhkar', { hadithTab: 'ruqyah' }),
+              },
+              {
+                imageId: 'nat-lake-03',
+                title: 'دفتر الدعاء والمحاسبة اليومية',
+                desc: 'احفظ أدعيتك الخاصة مع أرشيف «استُجيب بفضل الله»، ونِعَمك وخواطر التدبر بخصوصية تامة على جهازك.',
+                icon: Heart,
+                action: () => onNavigate('habits', { habitsTab: 'journal' }),
+              },
+              {
+                imageId: 'isl-dhul-hijjah-07',
+                title: 'العمرة والطواف التفاعلي',
+                desc: 'دليل مناسك العمرة خطوة بخطوة مع عدّاد الأشواط السبعة للطواف والسعي وأذكار كل شوط.',
+                icon: Compass,
+                action: () => onNavigate('prayer-guide', { prayerGuideTab: 'umrah' }),
+              },
+              {
+                imageId: 'nat-river-07',
+                title: 'غرفة السكينة والذكر',
+                desc: 'جلسات تنفّس هادئ مع الذكر ومؤقت ومزج أصوات المطر والنسيم والأمواج دون إنترنت.',
+                icon: Wind,
+                action: onOpenSerenity,
+              },
+              {
+                imageId: 'isl-friday-06',
+                title: 'عاداتي ويوم الجمعة',
+                desc: 'تذكير الصدقة، متابعة شرب الماء، مواعيد الأدوية التي تكتبها بنفسك، عاداتك المخصصة، وقائمة عبادات يوم الجمعة.',
+                icon: HeartHandshake,
+                action: () => onNavigate('habits', { habitsTab: 'habits' }),
+              },
+              {
+                imageId: 'isl-eid-fitr-01',
+                title: 'التقويم الهجري والمناسبات',
+                desc: 'تقويم هجري وميلادي مزدوج يتحدث تلقائياً مع أيام الصيام المستحبة والمناسبات الدينية والعد التنازلي لها.',
+                icon: Calendar,
+                action: () => onNavigate('calendar', { calendarTab: 'calendar' }),
+              },
+              {
+                imageId: 'isl-hijrah-08',
+                title: 'الأئمة الأربعة وكتبهم',
+                desc: 'سير ومناقب الأئمة الأربعة: أبو حنيفة، مالك، الشافعي، وأحمد بن حنبل، مع قائمة كتب ومؤلفات كل إمام.',
+                icon: BookOpen,
+                action: () => onNavigate('calendar', { calendarTab: 'imams' }),
+              },
+              {
+                imageId: 'isl-mawlid-01',
+                title: 'العشرة المبشرون بالجنة',
+                desc: 'قسم مستقل لسير ومناقب ومواقف العشرة المبشرين بالجنة رضي الله عنهم مع حديث البشارة.',
+                icon: BookOpen,
+                action: () => onNavigate('calendar', { calendarTab: 'ten-promised' }),
+              },
+              {
+                imageId: 'isl-isra-06',
+                title: 'القصص الدينية الكاملة',
+                desc: 'قصص الأنبياء، قصص القرآن، السيرة والصحابة، وعِبر نبوية كاملة مع الدروس المستفادة وتتبع القراءة.',
+                icon: BookOpen,
+                action: () => onNavigate('stories'),
+              },
+              {
+                imageId: 'nat-sea-05',
+                title: 'صانع البطاقات والفيديو',
+                desc: 'أنشئ وحمّل صورة دينية أو مقطع فيديو متحركاً بآية قرآنية أو دعاء بخلفية وزخارف وخطوط أنيقة.',
+                icon: Palette,
+                action: () => onNavigate('cards'),
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const imgUrl = mediaThumbById.get(item.imageId) || fallbackThumb;
+              return (
+                <button
+                  key={item.title}
+                  type="button"
+                  onClick={() => {
+                    if ('badgeId' in item && typeof item.badgeId === 'string') {
+                      onMarkBadgeSeen?.(item.badgeId);
+                    }
+                    item.action();
+                  }}
+                  className="group text-right rounded-2xl overflow-hidden bg-white dark:bg-[#0F1B20] border border-[#181A18]/10 dark:border-[#D4B46E]/20 hover:border-[#14533C]/45 dark:hover:border-[#D4B46E]/55 shadow-sm hover:shadow-md transition-all flex flex-col justify-between"
+                >
+                  <div className="w-full">
+                    <div className="relative h-32 sm:h-36 w-full overflow-hidden bg-[#0D2129]">
+                      {imgUrl && (
+                        <img
+                          src={imgUrl}
+                          alt={item.title}
+                          loading="lazy"
+                          decoding="async"
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                        />
+                      )}
+                      <div className="absolute inset-0 bg-gradient-to-t from-[#0B1C24]/85 via-[#0B1C24]/30 to-transparent" />
+                      <div className="absolute top-3 inset-x-3 flex items-start justify-between gap-2">
+                        <div className="w-9 h-9 rounded-xl bg-[#0B1C24]/75 backdrop-blur-sm border border-[#D4B46E]/45 text-[#F2D68B] flex items-center justify-center shadow-sm">
+                          <Icon className="w-4 h-4" />
+                        </div>
+                        {'isNew' in item && item.isNew && (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#D4B46E] text-[#111A16] tracking-wide shadow-sm">
+                            NEW جديد
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    {'isNew' in item && item.isNew && (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#D4B46E] text-[#111A16] tracking-wide">
-                        NEW جديد
-                      </span>
-                    )}
+                    <div className="p-5 pb-2">
+                      <h3 className="text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9] group-hover:text-[#14533C] dark:group-hover:text-[#E2C27A] transition-colors">
+                        {item.title}
+                      </h3>
+                      <p className="mt-2 text-sm text-[#5E625D] dark:text-[#B3BEB8] leading-relaxed">
+                        {item.desc}
+                      </p>
+                    </div>
                   </div>
-                  <h3 className="mt-4 text-lg font-semibold text-[#181A18] dark:text-[#F2EFE9] group-hover:text-[#14533C] dark:group-hover:text-[#66C7A3] transition-colors">
-                    {item.title}
-                  </h3>
-                  <p className="mt-2 text-sm text-[#5E625D] dark:text-[#A5AEA8] leading-relaxed">
-                    {item.desc}
-                  </p>
-                </div>
-                <div className="mt-4 inline-flex items-center gap-1 text-xs font-medium text-[#14533C] dark:text-[#66C7A3]">
-                  <span>استعراض القسم</span>
-                  <ChevronLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-1" />
-                </div>
-              </button>
-            );
-          })}
+                  <div className="px-5 pb-5 pt-2 inline-flex items-center gap-1 text-xs font-medium text-[#14533C] dark:text-[#E2C27A]">
+                    <span>استعراض القسم</span>
+                    <ChevronLeft className="w-3.5 h-3.5 transition-transform group-hover:-translate-x-1" />
+                  </div>
+                </button>
+              );
+            });
+          })()}
         </div>
       </section>
     </div>
