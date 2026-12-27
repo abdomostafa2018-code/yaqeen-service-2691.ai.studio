@@ -386,9 +386,59 @@ export function NotificationsPanel({
                       </span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">المنبهات الدقيقة (exact)</span>
+                      <span dir="ltr" className="font-mono font-semibold text-white">
+                        {diagInfo?.exactAlarm ?? '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">استثناء البطارية</span>
+                      <span dir="ltr" className="font-mono font-semibold text-white">
+                        {diagInfo?.batteryStatus ?? 'unknown'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-white/75">الإشعارات المجدولة (pending)</span>
                       <span dir="ltr" className="font-mono font-semibold text-white">
                         {diagInfo?.pendingCount ?? 0}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75 shrink-0">التنبيه القادم</span>
+                      <span className="font-mono font-semibold text-white truncate">
+                        {diagInfo?.nextPrayerLabel ?? '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">آخر تشغيل / استلام موثق</span>
+                      <span dir="ltr" className="font-mono text-white">
+                        {diagInfo?.lastTriggeredAt
+                          ? new Date(diagInfo.lastTriggeredAt).toLocaleTimeString('ar-EG', {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                              hour12: true,
+                            })
+                          : '—'}{' '}
+                        /{' '}
+                        {diagInfo?.lastDeliveredAt
+                          ? new Date(diagInfo.lastDeliveredAt).toLocaleTimeString('ar-EG', {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                              hour12: true,
+                            })
+                          : '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">الأذان التلقائي / آخر نتيجة</span>
+                      <span className="font-mono text-white truncate">
+                        {settings.adhanAutoPlay ? 'on' : 'off'} / {diagInfo?.lastAdhanResult ?? '—'}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-white/75">الاستعادة بعد إعادة التشغيل</span>
+                      <span dir="ltr" className="font-mono font-semibold text-[#66C7A3]">
+                        {diagInfo?.rebootStatus ?? '—'}
                       </span>
                     </div>
                     <div className="flex items-start justify-between gap-2">

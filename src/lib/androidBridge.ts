@@ -76,9 +76,146 @@ const PRAYER_KEYS: Array<Exclude<PrayerKey, 'sunrise'>> = [
 const LS_SCHEDULE_META_KEY = 'yaqeen_native_schedule_meta_v1';
 const LS_NATIVE_PUSH_TOKEN_KEY = 'yaqeen_native_push_token_v1';
 const LS_NATIVE_PUSH_STATUS_KEY = 'yaqeen_native_push_status_v1';
+const LS_NATIVE_DIAG_EVENTS_KEY = 'yaqeen_native_diag_events_v1';
 
 export type NativePermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 export type ExactAlarmState = 'granted' | 'denied' | 'unknown';
+export type BatteryOptimizationState = 'exempt' | 'restricted' | 'unknown';
+
+interface NativeDiagEvents {
+  lastTriggeredAt?: number;
+  lastTriggeredLabel?: string;
+  lastDeliveredAt?: number;
+  lastDeliveredLabel?: string;
+  lastAdhanResult?: string;
+  lastAdhanAt?: number;
+}
+
+export function recordNativeAdhanResult(result: string): void {
+  try {
+    const prev = readLocalJson<NativeDiagEvents>(LS_NATIVE_DIAG_EVENTS_KEY) ?? {};
+    writeLocalJson(LS_NATIVE_DIAG_EVENTS_KEY, {
+      ...prev,
+      lastAdhanResult: result.slice(0, 120),
+      lastAdhanAt: Date.now(),
+    } satisfies NativeDiagEvents);
+  } catch {
+    // ignore
+  }
+}
+
+export function syncNativeAdhanSchedule(
+  settings: NotificationSettings,
+  city: CityInfo,
+  methodId: CalculationMethodId
+): boolean {
+  if (!isAndroidNative()) return false;
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: {
+        syncAdhanSchedule?: (jsonPayload: string) => boolean;
+        cancelAdhanSchedule?: () => boolean;
+        downloadAdhanAudio?: (voiceId: string, url: string) => boolean;
+      };
+    };
+    const bridge = win.YaqeenNative;
+    if (!bridge || typeof bridge.syncAdhanSchedule !== 'function') {
+      return false;
+    }
+
+    if (!settings.masterEnabled || !settings.adhanAutoPlay) {
+      bridge.cancelAdhanSchedule?.();
+      return bridge.syncAdhanSchedule(JSON.stringify({ autoPlay: false, alarms: [] }));
+    }
+
+    const nowMs = Date.now();
+    const tz = resolveCityTimezone(city);
+    const defaultVoice = ADHAN_VOICES.find((v) => v.id === settings.adhanVoiceId) ?? ADHAN_VOICES[0];
+    const fajrVoice = ADHAN_VOICES.find((v) => v.id === 'fajr-alafasy') ?? defaultVoice;
+
+    if (typeof bridge.downloadAdhanAudio === 'function') {
+      bridge.downloadAdhanAudio(defaultVoice.id, defaultVoice.url);
+      if (settings.adhanUseSpecialFajr && fajrVoice.id !== defaultVoice.id) {
+        bridge.downloadAdhanAudio(fajrVoice.id, fajrVoice.url);
+      }
+    }
+
+    const alarms: Array<{
+      alarmKey: string;
+      atMs: number;
+      voiceId: string;
+      voiceUrl: string;
+      label: string;
+    }> = [];
+
+    for (const dayOffset of [0, 1, 2]) {
+      const refUtc = new Date(nowMs + dayOffset * 86_400_000);
+      const localParts = getCityLocalParts(refUtc, tz, city.timezoneOffset);
+      const baseLocalDate = new Date(localParts.year, localParts.month - 1, localParts.day, 12, 0, 0, 0);
+      const times = calculatePrayerTimes(
+        baseLocalDate,
+        city.lat,
+        city.lng,
+        methodId,
+        localParts.offsetHours
+      );
+
+      for (const key of PRAYER_KEYS) {
+        if (!settings.prayersEnabled?.[key]) continue;
+        const pDate = times[key];
+        const exactUtcMs =
+          Date.UTC(
+            pDate.getFullYear(),
+            pDate.getMonth(),
+            pDate.getDate(),
+            pDate.getHours(),
+            pDate.getMinutes(),
+            0
+          ) -
+          localParts.offsetHours * 3_600_000;
+        if (exactUtcMs <= nowMs + 15_000) continue;
+
+        const chosenVoice = key === 'fajr' && settings.adhanUseSpecialFajr ? fajrVoice : defaultVoice;
+        alarms.push({
+          alarmKey: `${localParts.dateKey}-${key}`,
+          atMs: exactUtcMs,
+          voiceId: chosenVoice.id,
+          voiceUrl: chosenVoice.url,
+          label: `حان الآن موعد أذان ${PRAYER_LABELS[key]}`,
+        });
+      }
+    }
+
+    alarms.sort((a, b) => a.atMs - b.atMs);
+    return bridge.syncAdhanSchedule(
+      JSON.stringify({
+        autoPlay: true,
+        cityId: city.id,
+        methodId,
+        alarms: alarms.slice(0, 20),
+      })
+    );
+  } catch (err) {
+    console.warn('[YaqeenAdhan] syncNativeAdhanSchedule failed:', err);
+    return false;
+  }
+}
+
+export async function checkBatteryOptimizationStatus(): Promise<BatteryOptimizationState> {
+  if (!isAndroidNative()) return 'unknown';
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: { isIgnoringBatteryOptimizations?: () => boolean | Promise<boolean> };
+    };
+    if (typeof win.YaqeenNative?.isIgnoringBatteryOptimizations === 'function') {
+      const ignored = await win.YaqeenNative.isIgnoringBatteryOptimizations();
+      return ignored ? 'exempt' : 'restricted';
+    }
+  } catch {
+    // fall back to unknown when native bridge method is unavailable
+  }
+  return 'unknown';
+}
 
 export interface NativeScheduleMeta {
   lastScheduledAt: number;
@@ -100,15 +237,23 @@ export interface NativeNotificationDiagnostics {
   localPermission: NativePermissionState;
   pushPermission: NativePermissionState;
   exactAlarmStatus: ExactAlarmState;
+  batteryOptimizationStatus: BatteryOptimizationState;
   remindersChannelReady: boolean;
   adhanChannelReady: boolean;
   channelsCount: number;
   pendingCount: number;
   pendingPrayerCount: number;
   pendingPreview: Array<{ id: number; title?: string; at?: string }>;
+  nextPrayerAlarm: { id: number; title?: string; at?: string } | null;
   lastScheduledAt: number | null;
   lastScheduledCount: number;
   lastScheduleError: string | null;
+  lastTriggeredAt: number | null;
+  lastTriggeredLabel: string | null;
+  lastDeliveredAt: number | null;
+  lastDeliveredLabel: string | null;
+  lastAdhanResult: string | null;
+  rebootRestorationStatus: 'configured' | 'unknown';
   fallbackUsed: boolean;
   pushTokenPresent: boolean;
   pushTokenPreview: string | null;
@@ -721,6 +866,7 @@ export async function scheduleAndroidPrayerNotifications(
           notifications: oldYaqeenIds.map((id) => ({ id })),
         }).catch(() => undefined);
       }
+      syncNativeAdhanSchedule(settings, city, methodId);
       writeLocalJson(LS_SCHEDULE_META_KEY, {
         lastScheduledAt: nowMs,
         count: 0,
@@ -1063,6 +1209,8 @@ export async function scheduleAndroidPrayerNotifications(
       });
     }
 
+    syncNativeAdhanSchedule(settings, city, methodId);
+
     writeLocalJson(LS_SCHEDULE_META_KEY, {
       lastScheduledAt: nowMs,
       count: cappedSelected.length,
@@ -1345,7 +1493,9 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
 
   const perms = await checkNativeNotificationPermissions();
   const exactAlarmStatus = await checkExactAlarmPermission();
+  const batteryOptimizationStatus = await checkBatteryOptimizationStatus();
   const meta = readLocalJson<NativeScheduleMeta>(LS_SCHEDULE_META_KEY);
+  const events = readLocalJson<NativeDiagEvents>(LS_NATIVE_DIAG_EVENTS_KEY);
   const token = readLocalJson<string>(LS_NATIVE_PUSH_TOKEN_KEY);
   const pushStatus = readLocalJson<string>(LS_NATIVE_PUSH_STATUS_KEY);
 
@@ -1367,6 +1517,7 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
   }
 
   let pendingList: Array<{ id: number; title?: string; at?: string }> = [];
+  let nextPrayerAlarm: { id: number; title?: string; at?: string } | null = null;
   let pendingTotalCount = 0;
   let pendingPrayerCount = 0;
   let pendingReadFailed: string | null = null;
@@ -1375,19 +1526,48 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
       const pending = await LocalNotifications.getPending();
       const items = pending?.notifications ?? [];
       pendingTotalCount = items.length;
-      pendingList = items
-        .slice(0, 8)
-        .map((n) => ({
-          id: n.id,
-          title: n.title,
-          at: n.schedule?.at ? String(n.schedule.at) : undefined,
-        }));
+      const normalized = items
+        .map((n) => {
+          const atDate = n.schedule?.at ? new Date(n.schedule.at) : null;
+          const atMs = atDate && Number.isFinite(atDate.getTime()) ? atDate.getTime() : Number.POSITIVE_INFINITY;
+          return {
+            id: n.id,
+            title: n.title,
+            at: atDate && Number.isFinite(atDate.getTime()) ? atDate.toISOString() : n.schedule?.at ? String(n.schedule.at) : undefined,
+            atMs,
+          };
+        })
+        .sort((a, b) => a.atMs - b.atMs);
+      pendingList = normalized.slice(0, 8).map(({ id, title, at }) => ({ id, title, at }));
+      const nextPrayerItem = normalized.find(
+        (n) => typeof n.id === 'number' && n.id >= PRAYER_ALARM_ID_MIN && n.id <= PRAYER_ALARM_ID_MAX && n.atMs > Date.now()
+      );
+      nextPrayerAlarm = nextPrayerItem
+        ? { id: nextPrayerItem.id, title: nextPrayerItem.title, at: nextPrayerItem.at }
+        : null;
       pendingPrayerCount = items.filter(
         (n) => typeof n.id === 'number' && n.id >= PRAYER_ALARM_ID_MIN && n.id <= DHIKR_ALARM_ID_MAX
       ).length;
     } catch (pendingErr) {
       pendingReadFailed = pendingErr instanceof Error ? pendingErr.message : String(pendingErr);
       console.warn('[YaqeenNotifications] LocalNotifications.getPending failed:', pendingErr);
+    }
+  }
+
+  let nativeAdhanResult: string | null = null;
+  if (android) {
+    try {
+      const win = window as unknown as {
+        YaqeenNative?: { getLastAdhanStatus?: () => string };
+      };
+      if (typeof win.YaqeenNative?.getLastAdhanStatus === 'function') {
+        const parsed = JSON.parse(win.YaqeenNative.getLastAdhanStatus() || '{}') as {
+          lastAdhanResult?: string;
+        };
+        if (parsed.lastAdhanResult) nativeAdhanResult = parsed.lastAdhanResult;
+      }
+    } catch {
+      // ignore native status parse errors
     }
   }
 
@@ -1399,15 +1579,23 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     localPermission: perms.local,
     pushPermission: perms.push,
     exactAlarmStatus,
+    batteryOptimizationStatus,
     remindersChannelReady,
     adhanChannelReady,
     channelsCount,
     pendingCount: pendingReadFailed ? (meta?.count ?? 0) : pendingTotalCount,
     pendingPrayerCount,
     pendingPreview: pendingList,
+    nextPrayerAlarm,
     lastScheduledAt: meta?.lastScheduledAt ?? null,
     lastScheduledCount: meta?.count ?? 0,
     lastScheduleError: meta?.lastError ?? null,
+    lastTriggeredAt: events?.lastTriggeredAt ?? null,
+    lastTriggeredLabel: events?.lastTriggeredLabel ?? null,
+    lastDeliveredAt: events?.lastDeliveredAt ?? null,
+    lastDeliveredLabel: events?.lastDeliveredLabel ?? null,
+    lastAdhanResult: nativeAdhanResult ?? events?.lastAdhanResult ?? null,
+    rebootRestorationStatus: android ? 'configured' : 'unknown',
     fallbackUsed: Boolean(meta?.fallbackUsed),
     pushTokenPresent: Boolean(token),
     pushTokenPreview: token ? `${token.slice(0, 10)}…${token.slice(-6)}` : null,
@@ -1469,6 +1657,12 @@ export function registerAndroidNotificationTapListener(
         event?.notification?.body,
         event?.notification?.extra as Record<string, unknown> | undefined
       );
+      const prev = readLocalJson<NativeDiagEvents>(LS_NATIVE_DIAG_EVENTS_KEY) ?? {};
+      writeLocalJson(LS_NATIVE_DIAG_EVENTS_KEY, {
+        ...prev,
+        lastDeliveredAt: Date.now(),
+        lastDeliveredLabel: (event?.notification?.title || parsed?.label || 'notification').slice(0, 80),
+      } satisfies NativeDiagEvents);
       if (!parsed) return;
       onSpeechTap(parsed);
     } catch {
@@ -1508,6 +1702,12 @@ export function registerAndroidNotificationReceivedListener(
         notification?.body,
         notification?.extra as Record<string, unknown> | undefined
       );
+      const prev = readLocalJson<NativeDiagEvents>(LS_NATIVE_DIAG_EVENTS_KEY) ?? {};
+      writeLocalJson(LS_NATIVE_DIAG_EVENTS_KEY, {
+        ...prev,
+        lastTriggeredAt: Date.now(),
+        lastTriggeredLabel: (notification?.title || parsed?.label || 'notification').slice(0, 80),
+      } satisfies NativeDiagEvents);
       if (!parsed) return;
       onSpeechReceived(parsed);
     } catch {

@@ -281,7 +281,7 @@ self.addEventListener('pushsubscriptionchange', (event) => {
             ? event.oldSubscription.endpoint
             : undefined;
 
-        await fetch('/api/push/subscribe', {
+        const res = await fetch('/api/push/subscribe', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -290,8 +290,22 @@ self.addEventListener('pushsubscriptionchange', (event) => {
             preservePrefs: true,
           }),
         });
-      } catch {
-        // ignore renewal errors; foreground sync will retry on next open
+        if (!res.ok) {
+          console.warn('[YaqeenSW] pushsubscriptionchange sync failed with HTTP', res.status);
+          return;
+        }
+        try {
+          const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+          for (const client of clients) {
+            if (typeof client.postMessage === 'function') {
+              client.postMessage({ type: 'YAQEEN_PUSH_SUB_CHANGED' });
+            }
+          }
+        } catch {
+          // ignore client broadcast errors
+        }
+      } catch (err) {
+        console.warn('[YaqeenSW] pushsubscriptionchange error:', err);
       }
     })()
   );

@@ -126,6 +126,7 @@ import {
   registerAndroidNotificationTapListener,
   registerNativePushListeners,
   registerNativeResumeListener,
+  recordNativeAdhanResult,
   requestNativeNotificationPermissions,
   scheduleAndroidPrayerNotifications,
   sendNativeDiagnosticNotification,
@@ -689,6 +690,12 @@ export default function App() {
           unlockAudioEngine();
           if (liveSettings.soundEnabled) playGentleChime(liveSettings.adhanVolume);
         }
+      } else if (msg?.type === 'YAQEEN_PUSH_SUB_CHANGED' && !isCapacitorNative()) {
+        void syncPushSubscription(liveSettings, selectedCity, methodId, false).then((r) => {
+          if (r.ok) {
+            setPushActive(true);
+          }
+        });
       }
     };
     navigator.serviceWorker?.addEventListener('message', onSwMessage);
@@ -1295,8 +1302,21 @@ export default function App() {
         if (sub) {
           setPushActive(true);
           void syncPushSubscription(notifSettings, selectedCity, methodId, false).then((r) => {
-            if (!cancelled && !r.ok) {
+            if (cancelled || r.ok) return;
+            // Only clear pushActive for genuine browser-side subscription invalidation,
+            // never on transient server/network sync errors while the browser subscription is intact.
+            const fatalBrowserReasons = new Set([
+              'denied',
+              'permission',
+              'unsupported',
+              'insecure',
+              'sw-missing',
+              'not-subscribed',
+            ]);
+            if (r.reason && fatalBrowserReasons.has(r.reason)) {
               setPushActive(false);
+            } else {
+              console.warn('[YaqeenPush] Background sync warning (keeping active subscription):', r.errorMessage || r.reason);
             }
           });
         } else {
@@ -1389,15 +1409,21 @@ export default function App() {
     if (nextIdx >= candidates.length) {
       setAdhanBannerTitle(null);
       adhanAttemptRef.current = null;
+      recordNativeAdhanResult('failed');
       return false;
     }
     attempt.idx = nextIdx;
     audio.src = candidates[nextIdx];
     audio.volume = notifSettings.adhanVolume;
     audio.load();
-    audio.play().catch(() => {
-      tryPlayNextRealAdhanUrl();
-    });
+    audio
+      .play()
+      .then(() => {
+        recordNativeAdhanResult('played');
+      })
+      .catch(() => {
+        tryPlayNextRealAdhanUrl();
+      });
     return true;
   };
 
@@ -1429,7 +1455,9 @@ export default function App() {
       }
       audio.volume = notifSettings.adhanVolume;
       audio.load();
-      audio.play().catch(() => {
+      audio.play().then(() => {
+        recordNativeAdhanResult('played');
+      }).catch(() => {
         tryPlayNextRealAdhanUrl();
       });
     });

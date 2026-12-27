@@ -65,16 +65,32 @@
             </intent-filter>
         </receiver>
 
-      Note: @capacitor/local-notifications automatically merges its own AlarmManager
-      receivers (TimedNotificationPublisher, NotificationDismissReceiver, and
-      LocalNotificationRestoreReceiver) into the final AndroidManifest.xml via Gradle.
-
-      Optional MediaSession foreground service declaration (if adding a native MediaSession plugin):
+      Register the native Automatic Adhan receiver & foreground playback service inside <application>:
+        <receiver
+            android:name=".YaqeenAdhanReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="studio.yaqeen.app.ACTION_FIRE_ADHAN" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <service
-            android:name=".MediaPlaybackService"
+            android:name=".YaqeenAdhanService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+      Note: @capacitor/local-notifications automatically merges its own AlarmManager
+      receivers (TimedNotificationPublisher, NotificationDismissReceiver, and
+      LocalNotificationRestoreReceiver) into the final AndroidManifest.xml via Gradle.
     -->
 
 </manifest>

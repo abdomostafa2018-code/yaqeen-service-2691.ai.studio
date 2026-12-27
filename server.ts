@@ -376,7 +376,7 @@ async function syncPushSubscribersFromFirestoreIfStale(): Promise<void> {
 
 async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolean> {
   if (isFirestoreStoreEnabled()) {
-    return upsertPushSubToFirestore({
+    const ok = await upsertPushSubToFirestore({
       key,
       subscription: entry.subscription,
       prefs: entry.prefs as unknown as Record<string, unknown>,
@@ -385,13 +385,19 @@ async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolea
       lastNafahaMs: entry.lastNafahaMs,
       firedKeys: Array.from(entry.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
     });
+    if (ok) return true;
+    console.warn('[firestore] upsert failed; falling back to local file cache so Web Push stays active.');
   }
   return savePushSubscribersNow();
 }
 
 async function removePushSub(key: string): Promise<void> {
   if (isFirestoreStoreEnabled()) {
-    await deletePushSubFromFirestore(key);
+    const ok = await deletePushSubFromFirestore(key);
+    if (!ok) {
+      console.warn('[firestore] delete failed; updating local file cache.');
+      savePushSubscribersNow();
+    }
     return;
   }
   savePushSubscribersNow();

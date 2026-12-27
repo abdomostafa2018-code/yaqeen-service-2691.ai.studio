@@ -104,9 +104,12 @@ if (!isCapacitorNative()) try {
         }
       });
     },
+    onRegisterError(err) {
+      console.warn('[YaqeenSW] registerSW error:', err);
+    },
   });
-} catch {
-  // Ignore registration failures in restricted preview frames
+} catch (err) {
+  console.warn('[YaqeenSW] registration failed:', err);
 }
 
 // Catch Google Maps demo-key auth/quota failures and notify App UI cleanly

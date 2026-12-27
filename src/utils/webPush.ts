@@ -74,7 +74,17 @@ export async function waitForActiveServiceWorker(
     };
   }
   try {
-    const existing = await navigator.serviceWorker.getRegistration();
+    let existing = await navigator.serviceWorker.getRegistration('/');
+    if (!existing) {
+      existing = await navigator.serviceWorker.getRegistration();
+    }
+    if (!existing && window.isSecureContext) {
+      try {
+        existing = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      } catch (regErr) {
+        console.warn('[YaqeenPush] fallback /sw.js register failed:', regErr);
+      }
+    }
     if (existing) {
       if (existing.waiting) {
         try {
@@ -95,7 +105,7 @@ export async function waitForActiveServiceWorker(
     if (readyReg && readyReg.active) {
       return { reg: readyReg, status: 'ready' };
     }
-    const afterWait = await navigator.serviceWorker.getRegistration();
+    const afterWait = (await navigator.serviceWorker.getRegistration('/')) ?? (await navigator.serviceWorker.getRegistration());
     if (afterWait && afterWait.active) {
       return { reg: afterWait, status: 'ready' };
     }
@@ -106,6 +116,7 @@ export async function waitForActiveServiceWorker(
         'عامل الخلفية (Service Worker) غير نشط بعد. حدّث الصفحة أو افتح الموقع مباشرة عبر HTTPS (خارج المعاينة).',
     };
   } catch (err) {
+    console.warn('[YaqeenPush] waitForActiveServiceWorker error:', err);
     return {
       reg: null,
       status: 'missing',
@@ -325,6 +336,7 @@ export async function syncPushSubscription(
       } catch {
         // ignore
       }
+      console.warn('[YaqeenPush] /api/push/subscribe failed:', res.status, serverErr);
       return { ok: false, subscription: sub, reason: 'server', errorMessage: serverErr };
     }
     return { ok: true, subscription: sub };
@@ -372,6 +384,7 @@ export async function sendServerPushTest(
       } catch {
         // ignore
       }
+      console.warn('[YaqeenPush] /api/push/test failed:', res.status, errMsg);
       return { ok: false, errorMessage: errMsg };
     }
     return { ok: true };

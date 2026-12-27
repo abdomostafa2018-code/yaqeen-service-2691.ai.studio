@@ -141,6 +141,7 @@ cat > "$MAIN_ACTIVITY" <<'EOF'
 package studio.yaqeen.app;
 
 import android.os.Bundle;
+import android.webkit.WebView;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
@@ -151,6 +152,14 @@ public class MainActivity extends BridgeActivity {
             YaqeenNotificationChannels.ensureAll(this);
         } catch (Throwable ignored) {
             // Never crash app startup if a custom ROM rejects a channel update
+        }
+        try {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                WebView webView = getBridge().getWebView();
+                webView.addJavascriptInterface(new YaqeenNativeBridge(this), "YaqeenNative");
+            }
+        } catch (Throwable ignored) {
+            // Never crash app startup if WebView bridge registration fails
         }
     }
 }
@@ -239,8 +248,37 @@ if (!xml.includes('android:name=".YaqeenChannelReceiver"')) {
   xml = xml.replace('</application>', `${receiverBlock}\n    </application>`);
 }
 
+if (!xml.includes('android:name=".YaqeenAdhanReceiver"')) {
+  const adhanReceiverBlock = `        <receiver
+            android:name=".YaqeenAdhanReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="studio.yaqeen.app.ACTION_FIRE_ADHAN" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+        </receiver>`;
+  xml = xml.replace('</application>', `${adhanReceiverBlock}\n    </application>`);
+}
+
+if (!xml.includes('android:name=".YaqeenAdhanService"')) {
+  const adhanServiceBlock = `        <service
+            android:name=".YaqeenAdhanService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />`;
+  xml = xml.replace('</application>', `${adhanServiceBlock}\n    </application>`);
+}
+
 fs.writeFileSync(manifestPath, xml, 'utf8');
-console.log('      Merged native permissions, metadata, and YaqeenChannelReceiver into AndroidManifest.xml');
+console.log('      Merged native permissions, metadata, YaqeenChannelReceiver, YaqeenAdhanReceiver, and YaqeenAdhanService into AndroidManifest.xml');
 EOF
 fi
 

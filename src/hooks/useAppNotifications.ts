@@ -95,8 +95,15 @@ export function useAppNotifications({
   const [serverDiag, setServerDiag] = useState<ServerPushDiagnosticStatus | null>(null);
   const [diagInfo, setDiagInfo] = useState<{
     permission: string;
+    exactAlarm: string;
+    batteryStatus: string;
     pendingCount: number;
+    nextPrayerLabel: string | null;
+    lastTriggeredAt: number | null;
+    lastDeliveredAt: number | null;
     lastError: string | null;
+    lastAdhanResult: string | null;
+    rebootStatus: string;
   } | null>(null);
 
   const clearNotice = useCallback(() => setNotice(null), []);
@@ -105,10 +112,28 @@ export function useAppNotifications({
     if (!isNative) return null;
     try {
       const snap = await getNativeNotificationDiagnostics();
+      const nextPrayerLabel = snap.nextPrayerAlarm
+        ? `${snap.nextPrayerAlarm.title || 'صلاة'}${
+            snap.nextPrayerAlarm.at
+              ? ` · ${new Date(snap.nextPrayerAlarm.at).toLocaleTimeString('ar-EG', {
+                  hour: 'numeric',
+                  minute: '2-digit',
+                  hour12: true,
+                })}`
+              : ''
+          }`
+        : null;
       const next = {
         permission: snap.localPermission,
+        exactAlarm: snap.exactAlarmStatus,
+        batteryStatus: snap.batteryOptimizationStatus,
         pendingCount: snap.pendingCount,
+        nextPrayerLabel,
+        lastTriggeredAt: snap.lastTriggeredAt,
+        lastDeliveredAt: snap.lastDeliveredAt,
         lastError: snap.lastScheduleError,
+        lastAdhanResult: snap.lastAdhanResult,
+        rebootStatus: snap.rebootRestorationStatus,
       };
       setDiagInfo(next);
       return next;
@@ -116,8 +141,15 @@ export function useAppNotifications({
       const msg = err instanceof Error ? err.message : String(err);
       const next = {
         permission: 'unknown',
+        exactAlarm: 'unknown',
+        batteryStatus: 'unknown',
         pendingCount: 0,
+        nextPrayerLabel: null,
+        lastTriggeredAt: null,
+        lastDeliveredAt: null,
         lastError: msg.slice(0, 180),
+        lastAdhanResult: null,
+        rebootStatus: 'unknown',
       };
       setDiagInfo(next);
       return next;
