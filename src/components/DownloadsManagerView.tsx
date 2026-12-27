@@ -108,9 +108,9 @@ export function DownloadsManagerView({ onNavigate }: DownloadsManagerViewProps) 
       {/* Summary Stats */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         {[
-          { label: 'إجمالي المحفوظ', value: `${stats.totalCount} ملف`, sub: formatBytesAr(stats.totalBytes), icon: Download, target: 'nature-library' as AppRoute },
-          { label: 'الخلفيات الطبيعية', value: `${stats.natureCount} صورة`, sub: formatBytesAr(stats.natureBytes), icon: Image, target: 'nature-library' as AppRoute },
-          { label: 'المناسبات الإسلامية', value: `${stats.occasionCount} مادة`, sub: formatBytesAr(stats.occasionBytes), icon: Film, target: 'occasions-media' as AppRoute },
+          { label: 'إجمالي المحفوظ', value: `${stats.totalCount} ملف`, sub: formatBytesAr(stats.totalBytes), icon: Download, target: 'downloads' as AppRoute },
+          { label: 'الخلفيات الطبيعية', value: `${stats.natureCount} صورة`, sub: formatBytesAr(stats.natureBytes), icon: Image, target: 'cards' as AppRoute },
+          { label: 'المناسبات الإسلامية', value: `${stats.occasionCount} مادة`, sub: formatBytesAr(stats.occasionBytes), icon: Film, target: 'cards' as AppRoute },
           { label: 'الشعراوي والتواشيح', value: `${stats.shaarawiCount + stats.tawasheehCount} مقطع`, sub: formatBytesAr(stats.shaarawiBytes + stats.tawasheehBytes), icon: Headphones, target: 'shaarawi' as AppRoute },
         ].map((card) => {
           const Icon = card.icon;
@@ -179,13 +179,7 @@ export function DownloadsManagerView({ onNavigate }: DownloadsManagerViewProps) 
             لا توجد ملفات محفوظة في هذا التصنيف حتى الآن.
           </p>
           <div className="flex flex-wrap justify-center gap-2">
-            <button type="button" onClick={() => onNavigate('nature-library')} className="px-4 py-2 rounded-xl bg-[#14533C] text-white text-xs font-semibold">
-              مكتبة الخلفيات الطبيعية
-            </button>
-            <button type="button" onClick={() => onNavigate('occasions-media')} className="px-4 py-2 rounded-xl border border-[#14533C]/40 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold">
-              مكتبة المناسبات الإسلامية
-            </button>
-            <button type="button" onClick={() => onNavigate('shaarawi')} className="px-4 py-2 rounded-xl border border-[#14533C]/40 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold">
+            <button type="button" onClick={() => onNavigate('shaarawi')} className="px-4 py-2 rounded-xl bg-[#14533C] text-white text-xs font-semibold">
               قسم الشيخ الشعراوي
             </button>
           </div>
@@ -214,10 +208,8 @@ export function DownloadsManagerView({ onNavigate }: DownloadsManagerViewProps) 
                   type="button"
                   onClick={() =>
                     onNavigate(
-                      rec.kind === 'nature'
-                        ? 'nature-library'
-                        : rec.kind === 'occasion'
-                        ? 'occasions-media'
+                      rec.kind === 'nature' || rec.kind === 'occasion'
+                        ? 'cards'
                         : 'shaarawi'
                     )
                   }

@@ -1345,38 +1345,55 @@ export default function App() {
         cancelled = true;
       };
     }
-    getActivePushSubscription()
-      .then((sub) => {
-        if (cancelled) return;
-        if (sub) {
-          setPushActive(true);
-          void syncPushSubscription(notifSettings, selectedCity, methodId, false).then((r) => {
-            if (cancelled || r.ok) return;
-            // Only clear pushActive for genuine browser-side subscription invalidation,
-            // never on transient server/network sync errors while the browser subscription is intact.
-            const fatalBrowserReasons = new Set([
-              'denied',
-              'permission',
-              'unsupported',
-              'insecure',
-              'sw-missing',
-              'not-subscribed',
-            ]);
-            if (r.reason && fatalBrowserReasons.has(r.reason)) {
-              setPushActive(false);
-            } else {
-              console.warn('[YaqeenPush] Background sync warning (keeping active subscription):', r.errorMessage || r.reason);
-            }
-          });
-        } else {
-          setPushActive(false);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setPushActive(false);
-      });
+
+    const runWebPushSync = () => {
+      if (cancelled) return;
+      const shouldForceCreate = Boolean(notifSettings.masterEnabled);
+      void getActivePushSubscription()
+        .then((sub) => {
+          if (cancelled) return;
+          if (sub || shouldForceCreate) {
+            if (sub) setPushActive(true);
+            void syncPushSubscription(notifSettings, selectedCity, methodId, shouldForceCreate).then((r) => {
+              if (cancelled) return;
+              if (r.ok) {
+                setPushActive(Boolean(r.subscription));
+                return;
+              }
+              const fatalBrowserReasons = new Set([
+                'denied',
+                'permission',
+                'unsupported',
+                'insecure',
+                'sw-missing',
+                'not-subscribed',
+              ]);
+              if (r.reason && fatalBrowserReasons.has(r.reason)) {
+                setPushActive(false);
+              } else {
+                console.warn('[YaqeenPush] Background sync warning (keeping active subscription):', r.errorMessage || r.reason);
+              }
+            });
+          } else {
+            setPushActive(false);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setPushActive(false);
+        });
+    };
+
+    runWebPushSync();
+    const onWebOnline = () => runWebPushSync();
+    const onWebVisibility = () => {
+      if (document.visibilityState === 'visible') runWebPushSync();
+    };
+    window.addEventListener('online', onWebOnline);
+    document.addEventListener('visibilitychange', onWebVisibility);
     return () => {
       cancelled = true;
+      window.removeEventListener('online', onWebOnline);
+      document.removeEventListener('visibilitychange', onWebVisibility);
     };
   }, [notifSettings, selectedCity, methodId, notifPermission]);
 
@@ -1386,7 +1403,11 @@ export default function App() {
     const runSchedule = () => {
       try {
         void ensureYaqeenAndroidChannels()
-          .then(() => scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId))
+          .then(() =>
+            scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId, {
+              requestPermissionIfNeeded: Boolean(notifSettings.masterEnabled),
+            })
+          )
           .catch(() => undefined);
       } catch {
         // ignore native scheduling errors to prevent startup/resume crash
@@ -4008,24 +4029,66 @@ export default function App() {
         </Suspense>
       </main>
 
-      {/* Clean Minimal Footer (All navigation links moved to the RTL sidebar & top-right Menu drawer) */}
+      {/* Footer with requested essential links */}
       <footer className="border-t border-[#181A18]/10 dark:border-white/10 py-6 mt-8">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
-          <div className="flex items-center gap-2">
-            <span className="relative inline-flex items-center justify-center w-8 h-7 overflow-hidden shrink-0">
-              <img
-                src="/assets/aistudio/1798094135503_624735d2.png"
-                alt="شعار يقين / Yaqeen"
-                className="w-8 h-8 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1]"
-              />
-            </span>
-            <span className="font-editorial text-base font-bold text-[#14533C] dark:text-[#66C7A3]">
-              يقين / Yaqeen
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>رفيقك اليومي في الصلاة والعادات الصالحة</span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-4 text-xs text-[#6B6E68] dark:text-[#9CA5A0]">
+          <nav
+            aria-label="روابط أسفل الصفحة"
+            className="flex flex-wrap items-center justify-center gap-x-5 gap-y-2.5 text-xs sm:text-[13px] font-medium"
+          >
+            <button
+              type="button"
+              onClick={() => handleNavigate('contact')}
+              className="hover:text-[#14533C] dark:hover:text-[#66C7A3] transition-colors"
+            >
+              تواصل معنا
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('terms')}
+              className="hover:text-[#14533C] dark:hover:text-[#66C7A3] transition-colors"
+            >
+              الشروط والأحكام
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('ask-ai')}
+              className="hover:text-[#14533C] dark:hover:text-[#66C7A3] transition-colors"
+            >
+              اسأل يقين
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('sitemap')}
+              className="hover:text-[#14533C] dark:hover:text-[#66C7A3] transition-colors"
+            >
+              خريطة الموقع
+            </button>
+            <button
+              type="button"
+              onClick={() => handleNavigate('privacy')}
+              className="hover:text-[#14533C] dark:hover:text-[#66C7A3] transition-colors"
+            >
+              الخصوصية
+            </button>
+          </nav>
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-[#181A18]/6 dark:border-white/6">
+            <div className="flex items-center gap-2">
+              <span className="relative inline-flex items-center justify-center w-8 h-7 overflow-hidden shrink-0">
+                <img
+                  src="/assets/aistudio/1798094135503_624735d2.png"
+                  alt="شعار يقين / Yaqeen"
+                  className="w-8 h-8 object-contain scale-[2.2] translate-y-[4%] pointer-events-none select-none dark:brightness-[3.1]"
+                />
+              </span>
+              <span className="font-editorial text-base font-bold text-[#14533C] dark:text-[#66C7A3]">
+                يقين / Yaqeen
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>رفيقك اليومي في الصلاة والعادات الصالحة</span>
+            </div>
+            <div>كل الحقوق محفوظة لموقع يقين / Yaqeen</div>
           </div>
-          <div>كل الحقوق محفوظة لموقع يقين / Yaqeen</div>
         </div>
       </footer>
 

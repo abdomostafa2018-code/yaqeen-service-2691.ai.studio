@@ -59,11 +59,11 @@ const TEST_NOTIF_ID_GENERAL = 709006;
 
 /**
  * Safe upper bound across both Android (500 alarms) and iOS (64 pending local notifications).
- * Keeping Yaqeen local alerts <= 48 leaves ample headroom for other system/app alerts.
+ * Keeping Yaqeen local alerts <= 56 leaves ample headroom for other system/app alerts.
  */
-const MAX_SCHEDULED_PRAYER_ALERTS = 48;
-const MAX_SCHEDULED_SALAWAT_ALERTS = 10;
-const MAX_SCHEDULED_ISTIGHFAR_ALERTS = 10;
+const MAX_SCHEDULED_PRAYER_ALERTS = 56;
+const MAX_SCHEDULED_SALAWAT_ALERTS = 8;
+const MAX_SCHEDULED_ISTIGHFAR_ALERTS = 8;
 
 const PRAYER_KEYS: Array<Exclude<PrayerKey, 'sunrise'>> = [
   'fajr',
@@ -1089,9 +1089,148 @@ export async function scheduleAndroidPrayerNotifications(
         Number.isFinite(settings.istighfarIntervalMinutes) &&
         settings.istighfarIntervalMinutes > 0
     );
+    const parseHHMM = (raw: string | undefined, fallbackH: number, fallbackM: number): [number, number] => {
+      if (!raw || typeof raw !== 'string') return [fallbackH, fallbackM];
+      const match = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
+      if (!match) return [fallbackH, fallbackM];
+      const h = Math.max(0, Math.min(23, Number(match[1])));
+      const m = Math.max(0, Math.min(59, Number(match[2])));
+      return [h, m];
+    };
+
+    const dailyReminderCandidates: Array<{
+      fireAtMs: number;
+      nid: string;
+      title: string;
+      body: string;
+      kind: string;
+      url: string;
+    }> = [];
+
+    if (isAndroidNative()) {
+      for (const dayOffset of [0, 1, 2]) {
+        const refUtc = new Date(nowMs + dayOffset * 86_400_000);
+        const lp = getCityLocalParts(refUtc, tz, city.timezoneOffset);
+        const dayMidnightUtcMs = Date.UTC(lp.year, lp.month - 1, lp.day, 0, 0, 0) - lp.offsetHours * 3_600_000;
+        const baseLocalDate = new Date(lp.year, lp.month - 1, lp.day, 12, 0, 0, 0);
+        const dayTimes = calculatePrayerTimes(baseLocalDate, city.lat, city.lng, methodId, lp.offsetHours);
+        const maghribUtcMs =
+          Date.UTC(
+            dayTimes.maghrib.getFullYear(),
+            dayTimes.maghrib.getMonth(),
+            dayTimes.maghrib.getDate(),
+            dayTimes.maghrib.getHours(),
+            dayTimes.maghrib.getMinutes(),
+            0
+          ) -
+          lp.offsetHours * 3_600_000;
+        const dayOfWeek = new Date(Date.UTC(lp.year, lp.month - 1, lp.day, 12, 0, 0)).getUTCDay();
+
+        const queueDaily = (
+          key: string,
+          timeMs: number,
+          title: string,
+          body: string,
+          kind: string,
+          url: string
+        ) => {
+          if (timeMs > nowMs + 15_000) {
+            dailyReminderCandidates.push({
+              fireAtMs: timeMs,
+              nid: `local-${key}-${lp.dateKey}`,
+              title,
+              body,
+              kind,
+              url,
+            });
+          }
+        };
+
+        if (settings.morningAdhkarEnabled) {
+          const [h, m] = parseHHMM(settings.morningAdhkarTime, 7, 0);
+          queueDaily(
+            'morning-adhkar',
+            dayMidnightUtcMs + (h * 60 + m) * 60_000,
+            'أذكار الصباح',
+            'حان موعد أذكار الصباح — حصّن يومك بذكر الله.',
+            'adhkar',
+            '/?tab=adhkar-morning'
+          );
+        }
+        if (settings.eveningAdhkarEnabled) {
+          const [h, m] = parseHHMM(settings.eveningAdhkarTime, 17, 30);
+          const eveningMs = Math.max(dayMidnightUtcMs + (h * 60 + m) * 60_000, maghribUtcMs);
+          queueDaily(
+            'evening-adhkar',
+            eveningMs,
+            'أذكار المساء',
+            'حان موعد أذكار المساء — طمأنينة لقلبك وحفظٌ بإذن الله.',
+            'adhkar',
+            '/?tab=adhkar-evening'
+          );
+        }
+        if (settings.wirdReminderEnabled) {
+          const [h, m] = parseHHMM(settings.wirdReminderTime, 21, 0);
+          queueDaily(
+            'daily-wird',
+            dayMidnightUtcMs + (h * 60 + m) * 60_000,
+            'وردك القرآني اليومي',
+            'لا تنسَ وردك اليومي من القرآن الكريم ولو صفحة واحدة.',
+            'wird',
+            '/?route=mushaf'
+          );
+        }
+        if (settings.qiyamEnabled) {
+          const [h, m] = parseHHMM(settings.qiyamTime, 3, 0);
+          queueDaily(
+            'qiyam',
+            dayMidnightUtcMs + (h * 60 + m) * 60_000,
+            'قيام الليل والوتر',
+            'وقت الثلث الأخير من الليل — لا تفوّت ركعتين ودعاءً مستجاباً بإذن الله.',
+            'general',
+            '/?route=home'
+          );
+        }
+        if (settings.sadaqahEnabled) {
+          const [h, m] = parseHHMM(settings.sadaqahTime, 10, 30);
+          queueDaily(
+            'sadaqah',
+            dayMidnightUtcMs + (h * 60 + m) * 60_000,
+            'تذكير الصدقة اليومية',
+            'ما نقص مالٌ من صدقة — تصدّق اليوم ولو بكلمة طيبة أو بسمة.',
+            'general',
+            '/?route=habits'
+          );
+        }
+        if (settings.fridayEnabled && dayOfWeek === 5) {
+          const [kh, km] = parseHHMM(settings.fridayKahfTime, 9, 30);
+          queueDaily(
+            'friday-kahf',
+            dayMidnightUtcMs + (kh * 60 + km) * 60_000,
+            'سورة الكهف · جمعة مباركة',
+            'لا تنسَ قراءة سورة الكهف اليوم والإكثار من الصلاة على النبي ﷺ.',
+            'wird',
+            '/?route=mushaf&surah=18'
+          );
+          const [sh, sm] = parseHHMM(settings.fridaySalawatTime, 14, 0);
+          queueDaily(
+            'friday-salawat',
+            dayMidnightUtcMs + (sh * 60 + sm) * 60_000,
+            'الصلاة على النبي ﷺ يوم الجمعة',
+            'أكثروا من الصلاة على النبي ﷺ في هذا اليوم المبارك وساعة الاستجابة.',
+            'salawat',
+            '/?kind=salawat'
+          );
+        }
+      }
+      dailyReminderCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
+    }
+
+    const reservedDaily = Math.min(10, dailyReminderCandidates.length);
     const reservedDhikr =
       (salawatEnabled ? MAX_SCHEDULED_SALAWAT_ALERTS : 0) +
-      (istighfarEnabled ? MAX_SCHEDULED_ISTIGHFAR_ALERTS : 0);
+      (istighfarEnabled ? MAX_SCHEDULED_ISTIGHFAR_ALERTS : 0) +
+      reservedDaily;
     const maxPrayerSlice = Math.max(15, MAX_SCHEDULED_PRAYER_ALERTS - reservedDhikr);
     const selected: LocalNotificationSchema[] = rawCandidates
       .slice(0, maxPrayerSlice)
@@ -1182,6 +1321,32 @@ export async function scheduleAndroidPrayerNotifications(
           },
         });
         added += 1;
+      }
+    }
+
+    if (dailyReminderCandidates.length > 0 && isAndroidNative()) {
+      for (const rem of dailyReminderCandidates.slice(0, 10)) {
+        selected.push({
+          id: allocateDhikrId(rem.nid),
+          title: rem.title,
+          body: rem.body,
+          channelId: ANDROID_CHANNELS.REMINDERS,
+          smallIcon: 'ic_stat_yaqeen',
+          iconColor: '#184534',
+          schedule: { at: new Date(rem.fireAtMs), allowWhileIdle: allowWhileIdlePreferred },
+          extra: {
+            nid: rem.nid,
+            tag: `yaqeen-${rem.nid}`,
+            kind: rem.kind,
+            type: 'speech',
+            silentSpeech: false,
+            isSpeech: true,
+            playAdhan: false,
+            label: rem.title,
+            text: rem.body,
+            url: rem.url,
+          },
+        });
       }
     }
 

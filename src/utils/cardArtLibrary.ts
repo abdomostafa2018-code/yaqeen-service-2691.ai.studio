@@ -253,9 +253,6 @@ function buildCategorySet(
 export const CARD_ART_LIBRARY: CardArtItem[] = [
   ...REAL_PHOTO_ITEMS,
   ...EXTRA_CARD_PHOTO_ITEMS,
-  ...buildCategorySet('quran', 'quran-art', BASE_QURAN_PALETTES, QURAN_STYLES, 20, 100),
-  ...buildCategorySet('ramadan', 'ramadan-art', BASE_RAMADAN_PALETTES, RAMADAN_STYLES, 16, 2000),
-  ...buildCategorySet('eid', 'eid-art', BASE_EID_PALETTES, EID_STYLES, 14, 4000),
 ];
 
 const BY_ID_MAP = new Map<string, CardArtItem>(CARD_ART_LIBRARY.map((i) => [i.id, i]));
@@ -364,58 +361,59 @@ const FEATURED_PHOTO_VIDEOS: VideoSceneEntry[] = [
 
 export const VIDEO_SCENE_LIBRARY: VideoSceneEntry[] = [
   ...FEATURED_PHOTO_VIDEOS,
-  ...Array.from({ length: 12 }, (_, i): VideoSceneEntry => {
-    const art = getCardArtById(`quran-art-${i + 1}`);
-    return {
-      id: `v-quran-art-${i + 1}`,
+  ...EXTRA_CARD_PHOTO_ITEMS.filter((item) => item.category === 'quran')
+    .slice(0, 12)
+    .map((art, i): VideoSceneEntry => ({
+      id: `v-${art.id}`,
       label: art.label,
-      subtitle: `${STYLE_LABELS[art.style as Exclude<CardArtStyle, 'photo'>] ?? 'طبيعة'} · بصوت المقرئ`,
+      subtitle: 'طبيعة · بصوت المقرئ',
       category: 'quran',
       bgId: art.id,
       effect: art.defaultEffect,
       motionStyle: MOTION_CYCLE[i % MOTION_CYCLE.length],
-      overlayOpacity: art.isLight ? 0 : 26,
+      overlayOpacity: 40,
       verseIndex: i % 6,
-    };
-  }),
-  ...Array.from({ length: 8 }, (_, i): VideoSceneEntry => {
-    const art = getCardArtById(`ramadan-art-${i + 1}`);
-    const line = RAMADAN_LINES[i % RAMADAN_LINES.length];
-    return {
-      id: `v-ramadan-art-${i + 1}`,
-      label: art.label,
-      subtitle: 'أجواء رمضان · بصوت المقرئ',
-      category: 'ramadan',
-      bgId: art.id,
-      effect: art.defaultEffect,
-      motionStyle: MOTION_CYCLE[(i + 1) % MOTION_CYCLE.length],
-      overlayOpacity: art.isLight ? 0 : 24,
-      customText: line.text,
-      customSource: line.source,
-      surahNumber: line.surahNumber,
-      ayahNumbers: line.ayahNumbers,
-      customAudioUrl: line.customAudioUrl,
-    };
-  }),
-  ...Array.from({ length: 8 }, (_, i): VideoSceneEntry => {
-    const art = getCardArtById(`eid-art-${i + 1}`);
-    const line = EID_LINES[i % EID_LINES.length];
-    return {
-      id: `v-eid-art-${i + 1}`,
-      label: art.label,
-      subtitle: line.customAudioUrl ? 'عيد · تكبيرات بصوت رجالي' : 'مناسبات · بصوت المقرئ',
-      category: 'eid',
-      bgId: art.id,
-      effect: art.defaultEffect,
-      motionStyle: MOTION_CYCLE[(i + 2) % MOTION_CYCLE.length],
-      overlayOpacity: art.isLight ? 0 : 24,
-      customText: line.text,
-      customSource: line.source,
-      surahNumber: line.surahNumber,
-      ayahNumbers: line.ayahNumbers,
-      customAudioUrl: line.customAudioUrl,
-    };
-  }),
+    })),
+  ...EXTRA_CARD_PHOTO_ITEMS.filter((item) => item.category === 'ramadan')
+    .slice(0, 8)
+    .map((art, i): VideoSceneEntry => {
+      const line = RAMADAN_LINES[i % RAMADAN_LINES.length];
+      return {
+        id: `v-${art.id}`,
+        label: art.label,
+        subtitle: 'أجواء رمضان · بصوت المقرئ',
+        category: 'ramadan',
+        bgId: art.id,
+        effect: art.defaultEffect,
+        motionStyle: MOTION_CYCLE[(i + 1) % MOTION_CYCLE.length],
+        overlayOpacity: 40,
+        customText: line.text,
+        customSource: line.source,
+        surahNumber: line.surahNumber,
+        ayahNumbers: line.ayahNumbers,
+        customAudioUrl: line.customAudioUrl,
+      };
+    }),
+  ...EXTRA_CARD_PHOTO_ITEMS.filter((item) => item.category === 'eid')
+    .slice(0, 8)
+    .map((art, i): VideoSceneEntry => {
+      const line = EID_LINES[i % EID_LINES.length];
+      return {
+        id: `v-${art.id}`,
+        label: art.label,
+        subtitle: line.customAudioUrl ? 'عيد · تكبيرات بصوت رجالي' : 'الحرمين والأعياد · بصوت المقرئ',
+        category: 'eid',
+        bgId: art.id,
+        effect: art.defaultEffect,
+        motionStyle: MOTION_CYCLE[(i + 2) % MOTION_CYCLE.length],
+        overlayOpacity: 40,
+        customText: line.text,
+        customSource: line.source,
+        surahNumber: line.surahNumber,
+        ayahNumbers: line.ayahNumbers,
+        customAudioUrl: line.customAudioUrl,
+      };
+    }),
 ];
 
 /**
