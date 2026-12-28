@@ -47,6 +47,8 @@ import {
   type VideoSceneEntry,
 } from '../utils/cardArtLibrary';
 import { CardArtThumbnail } from './CardArtThumbnail';
+import { CardMediaGallery200 } from './CardMediaGallery200';
+import type { CardMedia200Item } from '../data/cardMedia200';
 import { saveCardAsImage } from '../utils/saveCardImage';
 
 const MOTION_STYLES: { id: VerseMotionStyle; label: string }[] = [
@@ -242,6 +244,7 @@ export function CardMakerView({
   const [bgCategoryTab, setBgCategoryTab] = useState<'all' | CardBgCategory>('quran');
   const [videoCategoryTab, setVideoCategoryTab] = useState<'all' | CardBgCategory>('all');
   const [customBgName, setCustomBgName] = useState<string | null>(null);
+  const [selectedMedia200Id, setSelectedMedia200Id] = useState<string | undefined>(undefined);
   const [colorTheme, setColorTheme] = useState<ColorThemeId>('classic-gold');
   const [fontFamily, setFontFamily] = useState<'Amiri Quran' | 'Amiri' | 'IBM Plex Sans Arabic'>('Amiri Quran');
   const [fontSize, setFontSize] = useState(56);
@@ -774,6 +777,36 @@ export function CardMakerView({
     } else if (colorTheme === 'emerald-ink' || colorTheme === 'warm-espresso') {
       setColorTheme('classic-gold');
     }
+  };
+
+  const handleSelectGallery200Bg = (item: CardMedia200Item) => {
+    if (item.mediaType !== 'image') return;
+    setSelectedMedia200Id(item.id);
+    const load = (url: string, fallback?: string) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
+      img.onload = () => {
+        loadedImgsRef.current['custom-img'] = img;
+        setCustomBgName(item.label);
+        setBgId('custom-img');
+        if (colorTheme === 'emerald-ink' || colorTheme === 'warm-espresso') {
+          setColorTheme('classic-gold');
+        }
+        setImgsReadyTick((t) => t + 1);
+        setStatusMessage(`تم اختيار خلفية «${item.label}» في البطاقة.`);
+        window.setTimeout(() => setStatusMessage(null), 2400);
+      };
+      img.onerror = () => {
+        if (fallback && fallback !== url) {
+          load(fallback);
+        } else {
+          setStatusMessage('تعذّر تحميل هذه الصورة في مساحة العمل حالياً.');
+        }
+      };
+      img.src = url;
+    };
+    load(item.thumbUrl || item.url, item.url);
   };
 
   const handleSaveBrandedImage = async () => {
@@ -2389,6 +2422,14 @@ export function CardMakerView({
             </p>
           )}
         </div>
+      </div>
+
+      {/* 200 Real Verified Photos & Short Videos Gallery */}
+      <div className="mt-6">
+        <CardMediaGallery200
+          onSelectAsBackground={handleSelectGallery200Bg}
+          selectedBgId={selectedMedia200Id}
+        />
       </div>
     </div>
   );

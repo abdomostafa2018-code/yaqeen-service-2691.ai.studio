@@ -115,6 +115,7 @@ import { loadKhatmahState } from './components/KhatmahPlannerPanel';
 import { AdhanVideoOverlay } from './components/AdhanVideoOverlay';
 import { SHEIKH_MUHAMMAD_OBADA_RECITER } from './components/ListenQuranView';
 import {
+  EXACT_ALARM_RESUME_KEY,
   checkNativeNotificationPermissions,
   configureNativeStatusBar,
   ensureYaqeenAndroidChannels,
@@ -131,6 +132,7 @@ import {
   scheduleAndroidPrayerNotifications,
   sendNativeDiagnosticNotification,
 } from './lib/androidBridge';
+import { initOneSignalIfConfigured } from './lib/oneSignal';
 import { pickRandomDhikrNotification } from './hooks/useAppNotifications';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
@@ -163,6 +165,7 @@ const RamadanImsakiyaView = lazy(() => import('./components/RamadanImsakiyaView'
 const NatureBackgroundsView = lazy(() => import('./components/NatureBackgroundsView').then((m) => ({ default: m.NatureBackgroundsView })));
 const IslamicOccasionsMediaView = lazy(() => import('./components/IslamicOccasionsMediaView').then((m) => ({ default: m.IslamicOccasionsMediaView })));
 const DownloadsManagerView = lazy(() => import('./components/DownloadsManagerView').then((m) => ({ default: m.DownloadsManagerView })));
+const HajjUmrahView = lazy(() => import('./components/HajjUmrahView').then((m) => ({ default: m.HajjUmrahView })));
 import { AppSidebar } from './components/AppSidebar';
 import {
   getOfflineMediaBlobUrl,
@@ -203,6 +206,10 @@ const DEFAULT_NOTIF_SETTINGS: NotificationSettings = {
   salawatEndHour: 23,
   istighfarEnabled: true,
   istighfarIntervalMinutes: 60,
+  dhikrEnabled: true,
+  dhikrIntervalMinutes: 30,
+  dhikrStartHour: 7,
+  dhikrEndHour: 23,
   nafahatEnabled: true,
   nafahatIntervalHours: 5,
   morningAdhkarEnabled: true,
@@ -1421,7 +1428,19 @@ export default function App() {
       }
     };
     runSchedule();
-    const removeResume = registerNativeResumeListener(runSchedule);
+    const runResumeCheck = () => {
+      runSchedule();
+      try {
+        if (localStorage.getItem(EXACT_ALARM_RESUME_KEY) === '1') {
+          localStorage.removeItem(EXACT_ALARM_RESUME_KEY);
+          setNotifOpen(true);
+          void handleEnableBackgroundPush();
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const removeResume = registerNativeResumeListener(runResumeCheck);
     const onOnline = () => {
       if (isAndroidNative()) {
         try {
@@ -1739,6 +1758,7 @@ export default function App() {
           setNotifPermission('granted');
           setPushActive(true);
           const count = await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId);
+          void initOneSignalIfConfigured();
           const msg = `تم تفعيل إشعارات التطبيق وجدولة ${count} تنبيه للأذان وما قبل الصلاة بنجاح.`;
           setPushFeedback({ type: 'success', text: msg });
           pushAlert('تم تفعيل الإشعارات', msg, false);
@@ -1831,7 +1851,7 @@ export default function App() {
   };
 
   const triggerBarTest = async (
-    kind: 'general' | 'salawat' | 'istighfar' | 'nafaha' | 'adhan',
+    kind: 'general' | 'salawat' | 'istighfar' | 'dhikr' | 'nafaha' | 'adhan',
     title: string,
     body: string,
     voiceId?: NotificationSettings['adhanVoiceId']
@@ -1851,7 +1871,7 @@ export default function App() {
         body
       );
       if (res.ok && notifSettings.soundEnabled && isAndroidNative()) {
-        if (kind === 'salawat' || kind === 'istighfar' || kind === 'nafaha' || kind === 'general') {
+        if (kind === 'salawat' || kind === 'istighfar' || kind === 'dhikr' || kind === 'nafaha' || kind === 'general') {
           try {
             sessionStorage.setItem('yaqeen_last_diag_spoken_at', String(Date.now()));
           } catch {
@@ -1951,7 +1971,11 @@ export default function App() {
     const isAdhan = kind === 'adhan';
     const isFajr = chosenVoice === 'fajr-alafasy';
     if (isPushActiveNow && currentPerm === 'granted') {
-      const testRes = await sendServerPushTest(kind, chosenVoice, notifSettings.soundEnabled);
+      const testRes = await sendServerPushTest(
+        kind === 'dhikr' ? 'general' : kind,
+        chosenVoice,
+        notifSettings.soundEnabled
+      );
       if (testRes.ok) {
         setPushFeedback({
           type: 'success',
@@ -3928,6 +3952,8 @@ export default function App() {
 
         {route === 'downloads' && <DownloadsManagerView onNavigate={handleNavigate} />}
 
+        {route === 'hajj-umrah' && <HajjUmrahView />}
+
         {route === 'occasions' && (
           <UpcomingOccasionsView
             now={now}
@@ -4451,6 +4477,10 @@ export default function App() {
         }}
         onTestIstighfar={() => {
           const sample = pickRandomDhikrNotification('istighfar');
+          void triggerBarTest(sample.kind, sample.title, sample.body);
+        }}
+        onTestDhikr={() => {
+          const sample = pickRandomDhikrNotification('dhikr');
           void triggerBarTest(sample.kind, sample.title, sample.body);
         }}
         onTestNafaha={() => {

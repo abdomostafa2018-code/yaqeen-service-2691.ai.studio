@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import type { CalculationMethodId, CityInfo, NotificationSettings } from '../types';
 import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from '../data/adhanVoices';
 import {
+  DHIKR_PHRASE,
+  EXACT_ALARM_RESUME_KEY,
+  type ScheduleCounts,
+  type YaqeenAlertType,
+  getMissingRawSounds,
   getNativeNotificationDiagnostics,
   isAndroidNative,
   isCapacitorNative,
@@ -9,11 +14,12 @@ import {
   openAndroidExactAlarmSettings,
   requestNativeNotificationPermissions,
   scheduleAndroidPrayerNotifications,
+  scheduleSingleTypeTest10s,
   sendNativeDiagnosticNotification,
 } from '../lib/androidBridge';
 import { type ServerPushDiagnosticStatus, fetchServerPushStatus } from '../utils/webPush';
 
-export type DhikrNotificationKind = 'salawat' | 'istighfar' | 'nafaha';
+export type DhikrNotificationKind = 'salawat' | 'istighfar' | 'dhikr' | 'nafaha';
 
 export interface DhikrNotificationSample {
   kind: DhikrNotificationKind;
@@ -31,13 +37,15 @@ export interface LocalNotificationNotice {
  * Strictly separated from any "اقتربت الصلاة" (pre-prayer) fallback.
  */
 export function pickRandomDhikrNotification(
-  kind: DhikrNotificationKind | 'dhikr' = 'dhikr'
+  kind: DhikrNotificationKind | 'random' = 'random'
 ): DhikrNotificationSample {
   const resolvedKind: DhikrNotificationKind =
-    kind === 'dhikr'
-      ? Math.random() < 0.5
+    kind === 'random'
+      ? Math.random() < 0.34
         ? 'salawat'
-        : 'istighfar'
+        : Math.random() < 0.5
+        ? 'istighfar'
+        : 'dhikr'
       : kind;
 
   if (resolvedKind === 'salawat') {
@@ -53,8 +61,16 @@ export function pickRandomDhikrNotification(
     const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
     return {
       kind: 'istighfar',
-      title: 'ذكر واستغفار وتسبيح',
+      title: 'أستغفر الله العظيم',
       body: phrase,
+    };
+  }
+
+  if (resolvedKind === 'dhikr') {
+    return {
+      kind: 'dhikr',
+      title: 'اذكر الله',
+      body: DHIKR_PHRASE,
     };
   }
 
@@ -98,6 +114,8 @@ export function useAppNotifications({
     exactAlarm: string;
     batteryStatus: string;
     pendingCount: number;
+    pendingCountsByType: ScheduleCounts;
+    missingRawSounds: string[];
     nextPrayerLabel: string | null;
     lastTriggeredAt: number | null;
     lastDeliveredAt: number | null;
@@ -128,6 +146,8 @@ export function useAppNotifications({
         exactAlarm: snap.exactAlarmStatus,
         batteryStatus: snap.batteryOptimizationStatus,
         pendingCount: snap.pendingCount,
+        pendingCountsByType: snap.pendingCountsByType,
+        missingRawSounds: snap.missingRawSounds,
         nextPrayerLabel,
         lastTriggeredAt: snap.lastTriggeredAt,
         lastDeliveredAt: snap.lastDeliveredAt,
@@ -144,6 +164,15 @@ export function useAppNotifications({
         exactAlarm: 'unknown',
         batteryStatus: 'unknown',
         pendingCount: 0,
+        pendingCountsByType: {
+          adhan: 0,
+          prayer_reminder: 0,
+          salawat: 0,
+          istighfar: 0,
+          dhikr: 0,
+          daily: 0,
+        },
+        missingRawSounds: getMissingRawSounds(),
         nextPrayerLabel: null,
         lastTriggeredAt: null,
         lastDeliveredAt: null,
@@ -310,8 +339,45 @@ export function useAppNotifications({
     }
   }, [methodId, onRescheduleNativePrayers, refreshDiagnostics, selectedCity, settings]);
 
+  const sendTypeTest10s = useCallback(
+    async (kind: YaqeenAlertType) => {
+      setBusy(true);
+      try {
+        const res = await scheduleSingleTypeTest10s(kind, settings, selectedCity.name);
+        if (res.ok) {
+          const soundNote = res.missingRawSound
+            ? ` (تنبيه: ملف الصوت raw/${kind} غير مضاف داخل حزمة أندرويد بعد، فسيصل صامتاً حتى إضافة الملف.)`
+            : '';
+          setNotice({
+            type: res.missingRawSound ? 'info' : 'success',
+            text: `تم جدولة اختبار «${kind}» على القناة ${res.channelId} ليصل بعد ١٠ ثوانٍ. أغلق التطبيق الآن من التطبيقات الحديثة للتجربة.${soundNote}`,
+          });
+        } else {
+          setNotice({
+            type: 'error',
+            text: res.error || `تعذّر جدولة اختبار ${kind}.`,
+          });
+        }
+        void refreshDiagnostics();
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setNotice({ type: 'error', text: msg });
+        return { ok: false, channelId: kind, missingRawSound: true, error: msg };
+      } finally {
+        setBusy(false);
+      }
+    },
+    [refreshDiagnostics, selectedCity.name, settings]
+  );
+
   const openExactAlarmSettings = useCallback(async () => {
     try {
+      try {
+        localStorage.setItem(EXACT_ALARM_RESUME_KEY, '1');
+      } catch {
+        // ignore storage errors
+      }
       const res = await openAndroidExactAlarmSettings();
       setNotice({
         type: 'info',
@@ -340,6 +406,7 @@ export function useAppNotifications({
     sendAdhanTest,
     sendPrePrayerTest,
     sendDhikrTest,
+    sendTypeTest10s,
     rescheduleLocalPrayers,
     openExactAlarmSettings,
   };

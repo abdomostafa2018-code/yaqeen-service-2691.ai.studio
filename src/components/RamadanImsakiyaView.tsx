@@ -5,13 +5,21 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Image as ImageIcon,
   MapPin,
   Moon,
   Navigation,
   Printer,
   Share2,
   Sun,
+  X,
 } from 'lucide-react';
+import {
+  renderImsakiyaPng,
+  saveImsakiyaImageInApp,
+  shareImsakiyaImageInApp,
+  type ImsakiyaImageResult,
+} from '../utils/imsakiyaImage';
 import type { CalculationMethodId, CityInfo, DailyPrayerTimes } from '../types';
 import {
   CALCULATION_METHODS,
@@ -95,6 +103,8 @@ export function RamadanImsakiyaView({
   const [selectedDayIndex, setSelectedDayIndex] = useState<number>(0);
   const [gpsStatus, setGpsStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [imageBusy, setImageBusy] = useState(false);
+  const [previewImage, setPreviewImage] = useState<ImsakiyaImageResult | null>(null);
   const [isSaved, setIsSaved] = useState<boolean>(() => {
     try {
       const raw = localStorage.getItem(SAVED_KEY);
@@ -256,67 +266,56 @@ export function RamadanImsakiyaView({
     }
   };
 
-  const handleDownloadCsv = () => {
-    const header = ['اليوم', 'الاسم', 'الهجري', 'الميلادي', 'الإمساك', 'الفجر', 'الشروق', 'الظهر', 'العصر', 'المغرب (الإفطار)', 'العشاء'];
-    const lines = [
-      `إمساكية شهر رمضان المبارك ${ramadanYear} هـ - ${selectedCity.name} (${selectedCity.country})`,
-      `طريقة الحساب: ${methodName}`,
-      '',
-      header.join(','),
-      ...rows.map((r) =>
-        [
-          r.ramadanDay,
-          r.weekdayName,
-          r.hijriLabel,
-          r.gregorianShort,
-          formatTimeAr(r.imsak),
-          formatTimeAr(r.times.fajr),
-          formatTimeAr(r.times.sunrise),
-          formatTimeAr(r.times.dhuhr),
-          formatTimeAr(r.times.asr),
-          formatTimeAr(r.times.maghrib),
-          formatTimeAr(r.times.isha),
-        ]
-          .map((v) => `"${String(v).replace(/"/g, '""')}"`)
-          .join(',')
-      ),
-    ];
-    // UTF-8 BOM only for exported Excel CSV readability (source files remain BOM-free)
-    const blob = new Blob([`\uFEFF${lines.join('\r\n')}`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `imsakiya-ramadan-${ramadanYear}-${selectedCity.id}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    showToast('تم تنزيل ملف الإمساكية (CSV) بنجاح.');
+  const buildCurrentImsakiyaImage = async (): Promise<ImsakiyaImageResult> => {
+    return renderImsakiyaPng({
+      ramadanYear,
+      cityName: selectedCity.name,
+      countryName: selectedCity.country,
+      methodName,
+      imsakMinutesBefore,
+      hijriOffset,
+      rows,
+      logoUrl: '/assets/aistudio/1798094135503_624735d2.png',
+    });
+  };
+
+  const handleSaveAsImage = async () => {
+    if (rows.length === 0 || imageBusy) return;
+    setImageBusy(true);
+    try {
+      const imgResult = await buildCurrentImsakiyaImage();
+      setPreviewImage(imgResult);
+      const saveRes = await saveImsakiyaImageInApp(imgResult);
+      showToast(saveRes.message);
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `تعذّر إنشاء صورة الإمساكية: ${err.message}`
+          : 'تعذّر إنشاء صورة الإمساكية حالياً.'
+      );
+    } finally {
+      setImageBusy(false);
+    }
   };
 
   const handleShare = async () => {
-    if (!activeRow) return;
-    const text = [
-      `إمساكية رمضان ${ramadanYear} هـ — ${selectedCity.name}`,
-      `اليوم ${activeRow.ramadanDay} رمضان (${activeRow.weekdayName} ${activeRow.gregorianShort})`,
-      `الإمساك: ${formatTimeAr(activeRow.imsak)} | الفجر: ${formatTimeAr(activeRow.times.fajr)}`,
-      `الإفطار (المغرب): ${formatTimeAr(activeRow.times.maghrib)} | العشاء: ${formatTimeAr(activeRow.times.isha)}`,
-      `طريقة الحساب: ${methodName}`,
-    ].join('\n');
-
-    if (navigator.share) {
-      try {
-        await navigator.share({ title: `إمساكية رمضان ${ramadanYear} هـ`, text });
-        return;
-      } catch {
-        // fallback to clipboard
-      }
-    }
+    if (rows.length === 0 || imageBusy) return;
+    setImageBusy(true);
     try {
-      await navigator.clipboard.writeText(text);
-      showToast('تم نسخ مواعيد الإمساكية للحافظة.');
-    } catch {
-      showToast('تعذّرت المشاركة التلقائية.');
+      const imgResult = await buildCurrentImsakiyaImage();
+      setPreviewImage(imgResult);
+      const shareRes = await shareImsakiyaImageInApp(imgResult);
+      if (shareRes.reason !== 'cancelled') {
+        showToast(shareRes.message);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? `تعذّر تجهيز صورة الإمساكية للمشاركة: ${err.message}`
+          : 'تعذّر تجهيز صورة الإمساكية للمشاركة حالياً.'
+      );
+    } finally {
+      setImageBusy(false);
     }
   };
 
@@ -357,11 +356,12 @@ export function RamadanImsakiyaView({
             </button>
             <button
               type="button"
+              disabled={imageBusy}
               onClick={() => void handleShare()}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/12 text-white border border-white/25 hover:bg-white/20"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-white/12 text-white border border-white/25 hover:bg-white/20 disabled:opacity-60"
             >
               <Share2 className="w-3.5 h-3.5" />
-              <span>مشاركة</span>
+              <span>{imageBusy ? 'جاري التجهيز...' : 'مشاركة صورة'}</span>
             </button>
             <button
               type="button"
@@ -373,11 +373,12 @@ export function RamadanImsakiyaView({
             </button>
             <button
               type="button"
-              onClick={handleDownloadCsv}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#E2C27A] text-[#0E241C] hover:bg-[#ecd394]"
+              disabled={imageBusy}
+              onClick={() => void handleSaveAsImage()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-[#E2C27A] text-[#0E241C] hover:bg-[#ecd394] disabled:opacity-60"
             >
-              <Download className="w-3.5 h-3.5" />
-              <span>تنزيل</span>
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>{imageBusy ? 'جاري الرسم...' : 'حفظ صورة PNG'}</span>
             </button>
           </div>
         </div>
@@ -640,6 +641,63 @@ export function RamadanImsakiyaView({
           </table>
         </div>
       </div>
+
+      {/* In-app PNG Preview Modal (never exits the app or falls back to CSV/PDF) */}
+      {previewImage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 print:hidden">
+          <div className="w-full max-w-3xl max-h-[90vh] rounded-3xl bg-white dark:bg-[#121A17] border border-[#E2C27A]/40 overflow-hidden flex flex-col shadow-2xl">
+            <div className="px-5 py-3.5 border-b border-[#181A18]/10 dark:border-white/10 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#181A18] dark:text-[#F2EFE9]">
+                  معاينة صورة إمساكية رمضان (PNG)
+                </h2>
+                <p className="text-[11px] text-[#6B6E68] dark:text-[#9CA5A0]">
+                  {previewImage.width}×{previewImage.height} بكسل · {selectedCity.name} · رمضان {ramadanYear} هـ
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                aria-label="إغلاق معاينة الصورة"
+                className="w-8 h-8 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-auto p-4 bg-[#EFECE5] dark:bg-[#0A100E]">
+              <img
+                src={previewImage.dataUrl}
+                alt={`إمساكية رمضان ${ramadanYear} هـ - ${selectedCity.name}`}
+                className="w-full h-auto rounded-xl border border-[#181A18]/10 shadow"
+              />
+            </div>
+            <div className="px-5 py-3.5 border-t border-[#181A18]/10 dark:border-white/10 flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await shareImsakiyaImageInApp(previewImage);
+                  if (res.reason !== 'cancelled') showToast(res.message);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] text-xs font-semibold hover:bg-[#14533C]/10"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+                <span>مشاركة الصورة</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const res = await saveImsakiyaImageInApp(previewImage);
+                  showToast(res.message);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#14533C] text-white text-xs font-bold hover:bg-[#0f422f]"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>حفظ PNG</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   );
 }

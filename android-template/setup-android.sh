@@ -39,7 +39,8 @@ npm install --no-audit --no-fund --legacy-peer-deps \
   @capacitor/local-notifications@^7 \
   @capacitor/push-notifications@^7 \
   @capacitor/status-bar@^7 \
-  @capacitor/splash-screen@^7
+  @capacitor/splash-screen@^7 \
+  @onesignal/capacitor-plugin
 npm install --no-audit --no-fund --legacy-peer-deps -D \
   @capacitor/cli@^7 \
   @capacitor/assets
@@ -93,10 +94,22 @@ fi
 
 # 5) Copy Yaqeen resources (ic_stat_yaqeen, strings.xml, colors.xml)
 echo "[4/6] Merging Yaqeen Android resources..."
-mkdir -p android/app/src/main/res/drawable android/app/src/main/res/values
+mkdir -p android/app/src/main/res/drawable android/app/src/main/res/values android/app/src/main/res/raw
 cp android-template/res/drawable/ic_stat_yaqeen.png android/app/src/main/res/drawable/ic_stat_yaqeen.png
 cp android-template/res/values/strings.xml android/app/src/main/res/values/strings.xml
 cp android-template/res/values/colors.xml android/app/src/main/res/values/colors.xml
+if [ -d "android-template/res/raw" ]; then
+  cp -f android-template/res/raw/* android/app/src/main/res/raw/ 2>/dev/null || true
+  echo "      Copied raw audio files into android/app/src/main/res/raw/"
+fi
+if [ -f "android-template/google-services.json" ]; then
+  cp -f android-template/google-services.json android/app/google-services.json
+  echo "      Copied android-template/google-services.json -> android/app/google-services.json"
+elif [ -f "android/app/google-services.json" ]; then
+  echo "      Found existing android/app/google-services.json"
+else
+  echo "      NOTICE: android/app/google-services.json not found yet (needed only for Firebase/FCM & OneSignal push)."
+fi
 
 # 6) Generate launcher icons & splash screen matching official Yaqeen green (#184534)
 echo "[5/6] Generating Android launcher icons and splash screens..."
@@ -314,7 +327,7 @@ fi
 
 echo ""
 echo "=== Setup Complete ==="
-echo "Native notification channels (yaqeen_reminders_v1), boot receiver, permissions, and metadata are merged automatically."
+echo "Native notification channels (adhan_v2, prayer_reminder_v2, salawat_v2, istighfar_v2, dhikr_v2 + yaqeen_reminders_v1), raw audio, boot receiver, permissions, and metadata are merged automatically."
 echo ""
 echo "Release APK / AAB commands:"
 echo "  1) Create signing keystore (once, keep it SAFE & private):"

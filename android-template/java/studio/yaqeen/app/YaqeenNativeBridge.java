@@ -17,6 +17,14 @@ import android.speech.tts.Voice;
 import android.view.View;
 import android.view.Window;
 import android.webkit.JavascriptInterface;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.util.Base64;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.util.Locale;
 import java.util.Set;
 
@@ -518,5 +526,88 @@ public class YaqeenNativeBridge {
                 }
             }
         });
+    }
+
+    @JavascriptInterface
+    public String getMissingRawSoundsJson() {
+        String[] required = new String[] {
+            "adhan",
+            "prayer_reminder",
+            "salawat",
+            "istighfar",
+            "dhikr"
+        };
+        StringBuilder sb = new StringBuilder("[");
+        boolean first = true;
+        Context appCtx = activity.getApplicationContext();
+        for (String name : required) {
+            if (!YaqeenNotificationChannels.hasRawSound(appCtx, name)) {
+                if (!first) sb.append(",");
+                sb.append("\"").append(name).append("\"");
+                first = false;
+            }
+        }
+        sb.append("]");
+        return sb.toString();
+    }
+
+    @JavascriptInterface
+    public boolean saveImageToGallery(String base64DataUrl, String filename, String mimeType) {
+        if (base64DataUrl == null || base64DataUrl.trim().isEmpty()) {
+            return false;
+        }
+        try {
+            String rawBase64 = base64DataUrl;
+            int commaIdx = base64DataUrl.indexOf(',');
+            if (commaIdx >= 0) {
+                rawBase64 = base64DataUrl.substring(commaIdx + 1);
+            }
+            byte[] bytes = Base64.decode(rawBase64, Base64.DEFAULT);
+            String safeName = (filename == null || filename.trim().isEmpty())
+                ? "yaqeen-image.png"
+                : filename.replaceAll("[^a-zA-Z0-9._-]", "_");
+            String safeMime = (mimeType == null || mimeType.trim().isEmpty())
+                ? "image/png"
+                : mimeType;
+
+            Context appCtx = activity.getApplicationContext();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ContentResolver resolver = appCtx.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, safeName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, safeMime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Yaqeen");
+                values.put(MediaStore.MediaColumns.IS_PENDING, 1);
+
+                Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) return false;
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null) return false;
+                    out.write(bytes);
+                    out.flush();
+                }
+                values.clear();
+                values.put(MediaStore.MediaColumns.IS_PENDING, 0);
+                resolver.update(uri, values, null, null);
+                return true;
+            } else {
+                File dir = new File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                    "Yaqeen"
+                );
+                if (!dir.exists() && !dir.mkdirs()) return false;
+                File outFile = new File(dir, safeName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    fos.write(bytes);
+                    fos.flush();
+                }
+                Intent scanIntent = new Intent(Intent.ACTION_MEDIA_SCANNER_SCAN_FILE);
+                scanIntent.setData(Uri.fromFile(outFile));
+                appCtx.sendBroadcast(scanIntent);
+                return true;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 }

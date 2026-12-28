@@ -116,6 +116,7 @@ export const SIDEBAR_NAV_GROUPS: NavGroupConfig[] = [
     items: [
       { id: 'prayer-steps', label: 'تعليم الصلاة والطهارة', keywords: 'وضوء تيمم غسل أذان', route: 'prayer-guide', prayerGuideTab: 'steps', icon: Compass },
       { id: 'qibla', label: 'اتجاه القبلة', keywords: 'بوصلة كعبة', route: 'prayer-guide', prayerGuideTab: 'qibla', icon: Compass },
+      { id: 'hajj-umrah', label: 'الحج والعمرة', keywords: 'حج عمرة طواف سعي جمرات عرفة مزدلفة منى احرام', route: 'hajj-umrah', icon: Compass, badge: 'جديد' },
       { id: 'umrah', label: 'العمرة والطواف', keywords: 'طواف سعي أشواط', route: 'prayer-guide', prayerGuideTab: 'umrah', icon: Compass },
       { id: 'prayer-log', label: 'متابعة الصلوات', keywords: 'سجل صلاة جماعة قضاء', route: 'habits', habitsTab: 'prayers', icon: CalendarCheck2 },
       { id: 'habits', label: 'عاداتي', keywords: 'صدقة ماء دواء عادات', route: 'habits', habitsTab: 'habits', icon: HeartHandshake },

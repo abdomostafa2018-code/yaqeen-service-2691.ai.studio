@@ -32,7 +32,8 @@ export type AppRoute =
   | 'imsakiya'
   | 'nature-library'
   | 'occasions-media'
-  | 'downloads';
+  | 'downloads'
+  | 'hajj-umrah';
 
 export type HabitsSubTab = 'prayers' | 'habits' | 'friday' | 'journal' | 'zakat';
 export type CalendarSubTab = 'calendar' | 'occasions' | 'imams' | 'ten-promised';
@@ -174,6 +175,10 @@ export interface NotificationSettings {
   salawatEndHour: number; // e.g., 23
   istighfarEnabled: boolean;
   istighfarIntervalMinutes: number; // 30, 60, 120
+  dhikrEnabled?: boolean;
+  dhikrIntervalMinutes?: number; // default matches salawatIntervalMinutes (30)
+  dhikrStartHour?: number; // e.g., 7
+  dhikrEndHour?: number; // e.g., 23
   nafahatEnabled: boolean;
   nafahatIntervalHours: number; // default 5 hours
   morningAdhkarEnabled: boolean;
@@ -208,7 +213,7 @@ export interface ActiveToast {
   title: string;
   body: string;
   timestamp: number;
-  kind?: 'adhan' | 'salawat' | 'istighfar' | 'nafaha' | 'adhkar' | 'wird' | 'general';
+  kind?: 'adhan' | 'salawat' | 'istighfar' | 'dhikr' | 'nafaha' | 'adhkar' | 'wird' | 'general';
   voiceId?: NotificationSettings['adhanVoiceId'];
   label?: string;
   isFajr?: boolean;

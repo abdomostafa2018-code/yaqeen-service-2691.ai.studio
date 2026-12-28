@@ -37,18 +37,50 @@ import {
 import { preloadOfflineAudioPack } from '../utils/audioSpeech';
 
 export const ANDROID_CHANNELS = {
-  /** Regular reminders (pre-prayer alert, general alerts) */
+  /** Legacy compatibility channels kept intact */
   REMINDERS: 'yaqeen_reminders_v1',
-  /** Spoken audio & Adhan/Dhikr alerts — strictly NO OS chime so system sound never overlaps Adhan/TTS */
   SILENT_SPEECH: 'yaqeen_silent_speech_v1',
-  /** Background media playback foreground service channel */
   MEDIA_PLAYBACK: 'yaqeen_media_playback_v1',
 } as const;
+
+export const ANDROID_CHANNEL_IDS = {
+  ADHAN: 'adhan_v2',
+  PRAYER_REMINDER: 'prayer_reminder_v2',
+  SALAWAT: 'salawat_v2',
+  ISTIGHFAR: 'istighfar_v2',
+  DHIKR: 'dhikr_v2',
+} as const;
+
+export type YaqeenAlertType =
+  | 'adhan'
+  | 'prayer_reminder'
+  | 'salawat'
+  | 'istighfar'
+  | 'dhikr';
+
+export const ALL_RAW_SOUND_KEYS: readonly YaqeenAlertType[] = [
+  'adhan',
+  'prayer_reminder',
+  'salawat',
+  'istighfar',
+  'dhikr',
+] as const;
+
+export const EXACT_ALARM_RESUME_KEY = 'yaqeen_pending_exact_alarm_resume_v1';
 
 export const PRAYER_ALARM_ID_MIN = 700000;
 export const PRAYER_ALARM_ID_MAX = 700999;
 export const DHIKR_ALARM_ID_MIN = 701000;
 export const DHIKR_ALARM_ID_MAX = 701999;
+
+export const TYPE_ID_RANGES: Record<YaqeenAlertType | 'daily', [number, number]> = {
+  adhan: [700000, 700499],
+  prayer_reminder: [700500, 700999],
+  salawat: [701000, 701299],
+  istighfar: [701300, 701599],
+  dhikr: [701600, 701899],
+  daily: [701900, 701999],
+};
 
 const TEST_NOTIF_ID_ADHAN = 709001;
 const TEST_NOTIF_ID_PRE_PRAYER = 709002;
@@ -56,14 +88,50 @@ const TEST_NOTIF_ID_SALAWAT = 709003;
 const TEST_NOTIF_ID_ISTIGHFAR = 709004;
 const TEST_NOTIF_ID_NAFAHA = 709005;
 const TEST_NOTIF_ID_GENERAL = 709006;
+const TEST_NOTIF_ID_DHIKR = 709007;
+
+export const DHIKR_PHRASE = 'سبحان الله وبحمده، سبحان الله العظيم';
 
 /**
- * Safe upper bound across both Android (500 alarms) and iOS (64 pending local notifications).
- * Keeping Yaqeen local alerts <= 56 leaves ample headroom for other system/app alerts.
+ * Android supports up to 500 alarms per app; iOS caps pending local notifications at 64.
+ * We schedule 7 days of Adhan/reminders + recurring dhikr alerts comfortably inside limits.
  */
-const MAX_SCHEDULED_PRAYER_ALERTS = 56;
-const MAX_SCHEDULED_SALAWAT_ALERTS = 8;
-const MAX_SCHEDULED_ISTIGHFAR_ALERTS = 8;
+const MAX_SCHEDULED_IOS_ALERTS = 56;
+const MAX_SCHEDULED_ANDROID_ALERTS = 280;
+const MAX_SCHEDULED_SALAWAT_ALERTS_ANDROID = 48;
+const MAX_SCHEDULED_ISTIGHFAR_ALERTS_ANDROID = 48;
+const MAX_SCHEDULED_DHIKR_ALERTS_ANDROID = 48;
+const MAX_SCHEDULED_SALAWAT_ALERTS_IOS = 6;
+const MAX_SCHEDULED_ISTIGHFAR_ALERTS_IOS = 6;
+const MAX_SCHEDULED_DHIKR_ALERTS_IOS = 6;
+const ADHAN_PRIORITY_WINDOW_MS = 5 * 60_000;
+
+export type ScheduleCounts = Record<YaqeenAlertType | 'daily', number>;
+
+export interface ScheduleBreakdown {
+  total: number;
+  counts: ScheduleCounts;
+  missingRawSounds: string[];
+  error: string | null;
+}
+
+export function getMissingRawSounds(): string[] {
+  if (!isAndroidNative()) return [...ALL_RAW_SOUND_KEYS];
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: { getMissingRawSoundsJson?: () => string };
+    };
+    if (typeof win.YaqeenNative?.getMissingRawSoundsJson === 'function') {
+      const parsed = JSON.parse(win.YaqeenNative.getMissingRawSoundsJson() || '[]');
+      if (Array.isArray(parsed)) {
+        return parsed.filter((x): x is string => typeof x === 'string');
+      }
+    }
+  } catch {
+    // ignore parse error and report conservatively below
+  }
+  return [...ALL_RAW_SOUND_KEYS];
+}
 
 const PRAYER_KEYS: Array<Exclude<PrayerKey, 'sunrise'>> = [
   'fajr',
@@ -160,7 +228,7 @@ export function syncNativeAdhanSchedule(
       label: string;
     }> = [];
 
-    for (const dayOffset of [0, 1, 2]) {
+    for (const dayOffset of [0, 1, 2, 3, 4, 5, 6]) {
       const refUtc = new Date(nowMs + dayOffset * 86_400_000);
       const localParts = getCityLocalParts(refUtc, tz, city.timezoneOffset);
       const baseLocalDate = new Date(localParts.year, localParts.month - 1, localParts.day, 12, 0, 0, 0);
@@ -204,7 +272,7 @@ export function syncNativeAdhanSchedule(
         autoPlay: true,
         cityId: city.id,
         methodId,
-        alarms: alarms.slice(0, 20),
+        alarms: alarms.slice(0, 35),
       })
     );
   } catch (err) {
@@ -238,6 +306,7 @@ export interface NativeScheduleMeta {
   cityName: string;
   methodId: CalculationMethodId;
   dateKey: string;
+  counts?: ScheduleCounts;
   lastError?: string;
 }
 
@@ -255,6 +324,8 @@ export interface NativeNotificationDiagnostics {
   channelsCount: number;
   pendingCount: number;
   pendingPrayerCount: number;
+  pendingCountsByType: ScheduleCounts;
+  missingRawSounds: string[];
   pendingPreview: Array<{ id: number; title?: string; at?: string }>;
   nextPrayerAlarm: { id: number; title?: string; at?: string } | null;
   lastScheduledAt: number | null;
@@ -277,6 +348,7 @@ export type NativeDiagnosticKind =
   | 'pre-prayer'
   | 'salawat'
   | 'istighfar'
+  | 'dhikr'
   | 'nafaha'
   | 'general';
 
@@ -468,6 +540,63 @@ export async function ensureYaqeenAndroidChannels(): Promise<boolean> {
     });
   } catch {
     // ignore secondary channel errors
+  }
+
+  const missingRaw = getMissingRawSounds();
+  const channelDefs: Array<{
+    id: string;
+    name: string;
+    description: string;
+    rawKey: YaqeenAlertType;
+  }> = [
+    {
+      id: ANDROID_CHANNEL_IDS.ADHAN,
+      name: 'الأذان الكامل',
+      description: 'صوت الأذان الكامل عند دخول وقت كل صلاة مفعّلة',
+      rawKey: 'adhan',
+    },
+    {
+      id: ANDROID_CHANNEL_IDS.PRAYER_REMINDER,
+      name: 'تنبيه ما قبل الصلاة',
+      description: 'تذكير قبل دخول وقت الصلاة المحدد',
+      rawKey: 'prayer_reminder',
+    },
+    {
+      id: ANDROID_CHANNEL_IDS.SALAWAT,
+      name: 'الصلاة على النبي ﷺ',
+      description: 'تذكير متكرر: اللهم صلِّ على سيدنا محمد',
+      rawKey: 'salawat',
+    },
+    {
+      id: ANDROID_CHANNEL_IDS.ISTIGHFAR,
+      name: 'الاستغفار',
+      description: 'تذكير متكرر: أستغفر الله العظيم',
+      rawKey: 'istighfar',
+    },
+    {
+      id: ANDROID_CHANNEL_IDS.DHIKR,
+      name: 'اذكر الله',
+      description: 'تذكير متكرر: سبحان الله وبحمده، سبحان الله العظيم',
+      rawKey: 'dhikr',
+    },
+  ];
+
+  for (const ch of channelDefs) {
+    try {
+      const hasRaw = !missingRaw.includes(ch.rawKey);
+      await LocalNotifications.createChannel({
+        id: ch.id,
+        name: ch.name,
+        description: ch.description,
+        importance: 4,
+        vibration: true,
+        visibility: 1,
+        ...(hasRaw ? { sound: ch.rawKey } : {}),
+      });
+      if (ch.id === ANDROID_CHANNEL_IDS.ADHAN) remindersReady = true;
+    } catch {
+      // keep attempting remaining channels
+    }
   }
 
   return remindersReady;
@@ -846,22 +975,62 @@ export function numericNotificationIdFromNid(nid: string): number {
  * - Never cancels existing pending notifications until the new batch schedules successfully.
  * - Falls back automatically without `allowWhileIdle` if Exact Alarms fail or are restricted.
  */
-export async function scheduleAndroidPrayerNotifications(
+function emptyScheduleCounts(): ScheduleCounts {
+  return {
+    adhan: 0,
+    prayer_reminder: 0,
+    salawat: 0,
+    istighfar: 0,
+    dhikr: 0,
+    daily: 0,
+  };
+}
+
+function hashToRange(nid: string, [minId, maxId]: [number, number]): number {
+  let hash = 2166136261;
+  for (let i = 0; i < nid.length; i += 1) {
+    hash ^= nid.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const span = Math.max(1, maxId - minId + 1);
+  return minId + ((hash >>> 0) % span);
+}
+
+/**
+ * Schedules on-device notifications across 5 independent Android channels:
+ * - adhan (channel: 'adhan_v2') — 7 days (today + 6 days)
+ * - prayer_reminder (channel: 'prayer_reminder_v2') — 7 days (today + 6 days)
+ * - salawat (channel: 'salawat_v2') — recurring, skips ±5m around exact Adhan
+ * - istighfar (channel: 'istighfar_v2') — recurring, skips ±5m around exact Adhan
+ * - dhikr (channel: 'dhikr_v2') — recurring «سبحان الله وبحمده، سبحان الله العظيم», skips ±5m around exact Adhan
+ * Plus daily reminders in their own ID range.
+ * Uses Safe Diff/Replace: cancels obsolete IDs ONLY after the new batch succeeds.
+ */
+export async function scheduleAndroidPrayerNotificationsWithReport(
   settings: NotificationSettings,
   city: CityInfo,
   methodId: CalculationMethodId,
   options?: { requestPermissionIfNeeded?: boolean }
-): Promise<number> {
-  if (!isCapacitorNative() || !isPluginAvailable('LocalNotifications')) return 0;
+): Promise<ScheduleBreakdown> {
+  const missingRawSounds = getMissingRawSounds();
+  const counts = emptyScheduleCounts();
+  if (!isCapacitorNative() || !isPluginAvailable('LocalNotifications')) {
+    return {
+      total: 0,
+      counts,
+      missingRawSounds,
+      error: 'إضافة الإشعارات المحلية غير متاحة خارج تطبيق الهاتف.',
+    };
+  }
 
   const nowMs = Date.now();
   const tz = resolveCityTimezone(city);
   const todayParts = getCityLocalParts(new Date(nowMs), tz, city.timezoneOffset);
-
   const existingMeta = readLocalJson<NativeScheduleMeta>(LS_SCHEDULE_META_KEY);
+  const isAndroid = isAndroidNative();
 
   try {
-    // 1) Read currently pending Yaqeen scheduled alarm IDs (prayer + dhikr, DO NOT cancel yet!)
+    // 1) Read currently pending Yaqeen scheduled alarm IDs (DO NOT cancel yet!)
     const pendingRes = await LocalNotifications.getPending().catch(() => ({
       notifications: [] as Array<{ id: number }>,
     }));
@@ -888,8 +1057,9 @@ export async function scheduleAndroidPrayerNotifications(
         cityName: city.name,
         methodId,
         dateKey: todayParts.dateKey,
+        counts,
       } satisfies NativeScheduleMeta);
-      return 0;
+      return { total: 0, counts, missingRawSounds, error: null };
     }
 
     // 2) Confirm or request POST_NOTIFICATIONS permission safely
@@ -902,6 +1072,7 @@ export async function scheduleAndroidPrayerNotifications(
       }));
     }
     if (permCheck?.display !== 'granted') {
+      const errMsg = `إذن الإشعارات المحلية غير ممنوح (${permCheck?.display ?? 'prompt'})`;
       writeLocalJson(LS_SCHEDULE_META_KEY, {
         lastScheduledAt: existingMeta?.lastScheduledAt ?? 0,
         count: oldYaqeenIds.length,
@@ -911,39 +1082,41 @@ export async function scheduleAndroidPrayerNotifications(
         cityName: city.name,
         methodId,
         dateKey: todayParts.dateKey,
-        lastError: `إذن الإشعارات المحلية غير ممنوح (${permCheck?.display ?? 'prompt'})`,
+        counts: existingMeta?.counts ?? counts,
+        lastError: errMsg,
       } satisfies NativeScheduleMeta);
-      return 0;
+      return { total: 0, counts, missingRawSounds, error: errMsg };
     }
 
-    if (isAndroidNative()) {
+    if (isAndroid) {
       await ensureYaqeenAndroidChannels();
     }
 
     const exactAlarmStatus = await checkExactAlarmPermission();
-    const allowWhileIdlePreferred = isAndroidNative() ? exactAlarmStatus !== 'denied' : true;
-
+    const allowWhileIdlePreferred = isAndroid ? exactAlarmStatus !== 'denied' : true;
     const leadMin = Number.isFinite(settings.prayerLeadMinutes)
       ? Math.max(0, Math.min(30, Math.floor(settings.prayerLeadMinutes)))
       : 0;
     const tenMinEnabled = settings.tenMinReminderEnabled !== false;
+    const nativeAdhanActive = Boolean(settings.adhanAutoPlay && isAndroid && hasNativeAdhanBridge());
 
-    const rawCandidates: Array<{
-      fireAtMs: number;
-      notif: LocalNotificationSchema;
-    }> = [];
     const usedIds = new Set<number>();
-    const allocateId = (nid: string): number => {
-      let id = numericNotificationIdFromNid(nid);
+    const allocateTypedId = (bucket: YaqeenAlertType | 'daily', nid: string): number => {
+      const [minId, maxId] = TYPE_ID_RANGES[bucket];
+      let id = hashToRange(nid, [minId, maxId]);
       while (usedIds.has(id)) {
-        id = id >= PRAYER_ALARM_ID_MAX ? PRAYER_ALARM_ID_MIN + 1 : id + 1;
+        id = id >= maxId ? minId : id + 1;
       }
       usedIds.add(id);
       return id;
     };
 
-    // 3) Build next 3 days (today + tomorrow + day after) sorted chronologically and capped at 48 alerts
-    for (const dayOffset of [0, 1, 2]) {
+    const adhanTimesMs: number[] = [];
+    const adhanCandidates: Array<{ fireAtMs: number; notif: LocalNotificationSchema }> = [];
+    const reminderCandidates: Array<{ fireAtMs: number; notif: LocalNotificationSchema }> = [];
+
+    // 3) Build next 7 days (today + 6 days) for Adhan and pre-prayer reminders
+    for (const dayOffset of [0, 1, 2, 3, 4, 5, 6]) {
       const refUtc = new Date(nowMs + dayOffset * 86_400_000);
       const localParts = getCityLocalParts(refUtc, tz, city.timezoneOffset);
       const baseLocalDate = new Date(localParts.year, localParts.month - 1, localParts.day, 12, 0, 0, 0);
@@ -969,22 +1142,26 @@ export async function scheduleAndroidPrayerNotifications(
           ) -
           localParts.offsetHours * 3_600_000;
 
+        if (exactUtcMs > nowMs - ADHAN_PRIORITY_WINDOW_MS) {
+          adhanTimesMs.push(exactUtcMs);
+        }
+
         const prayerName = PRAYER_LABELS[key];
         const voiceId: NotificationSettings['adhanVoiceId'] =
           key === 'fajr' && settings.adhanUseSpecialFajr ? 'fajr-alafasy' : settings.adhanVoiceId;
 
-        // Pre-Adhan 10-minute alert ("اقتربت الصلاة — متبقي ١٠ دقائق")
+        // Pre-Adhan 10-minute reminder
         if (tenMinEnabled && leadMin !== 10) {
           const preUtcMs = exactUtcMs - 10 * 60_000;
           if (preUtcMs > nowMs + 15_000) {
             const nid = `local-pre10-${localParts.dateKey}-${key}`;
-            rawCandidates.push({
+            reminderCandidates.push({
               fireAtMs: preUtcMs,
               notif: {
-                id: allocateId(nid),
+                id: allocateTypedId('prayer_reminder', nid),
                 title: `اقتربت صلاة ${prayerName}`,
                 body: `متبقٍ ١٠ دقائق على أذان ${prayerName} في ${city.name}. استعد للصلاة والوضوء.`,
-                channelId: ANDROID_CHANNELS.REMINDERS,
+                channelId: ANDROID_CHANNEL_IDS.PRAYER_REMINDER,
                 smallIcon: 'ic_stat_yaqeen',
                 iconColor: '#184534',
                 schedule: { at: new Date(preUtcMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1010,13 +1187,13 @@ export async function scheduleAndroidPrayerNotifications(
           const leadUtcMs = exactUtcMs - leadMin * 60_000;
           if (leadUtcMs > nowMs + 15_000) {
             const nid = `local-lead${leadMin}-${localParts.dateKey}-${key}`;
-            rawCandidates.push({
+            reminderCandidates.push({
               fireAtMs: leadUtcMs,
               notif: {
-                id: allocateId(nid),
+                id: allocateTypedId('prayer_reminder', nid),
                 title: `اقتربت صلاة ${prayerName}`,
                 body: `متبقٍ ${leadMin} دقيقة على أذان ${prayerName} في ${city.name}.`,
-                channelId: ANDROID_CHANNELS.REMINDERS,
+                channelId: ANDROID_CHANNEL_IDS.PRAYER_REMINDER,
                 smallIcon: 'ic_stat_yaqeen',
                 iconColor: '#184534',
                 schedule: { at: new Date(leadUtcMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1037,22 +1214,16 @@ export async function scheduleAndroidPrayerNotifications(
           }
         }
 
-        // Exact Adhan alert ("الصلاة الآن"):
-        // Sync native AlarmManager Adhan playback first; when native auto-Adhan is active,
-        // keep this visual alert on the silent channel so no OS chime overlaps the Adhan audio.
-        const exactChannelId =
-          settings.adhanAutoPlay && isAndroidNative() && hasNativeAdhanBridge()
-            ? ANDROID_CHANNELS.SILENT_SPEECH
-            : ANDROID_CHANNELS.REMINDERS;
-        if (exactUtcMs > nowMs + 15_000) {
+        // Exact Adhan alert on dedicated 'adhan' channel
+        if (settings.adhanAutoPlay !== false && exactUtcMs > nowMs + 15_000) {
           const nid = `local-adhan-${localParts.dateKey}-${key}`;
-          rawCandidates.push({
+          adhanCandidates.push({
             fireAtMs: exactUtcMs,
             notif: {
-              id: allocateId(nid),
+              id: allocateTypedId('adhan', nid),
               title: `الصلاة الآن · ${prayerName}`,
               body: `حان الآن موعد أذان ${prayerName} في ${city.name} — اضغط لفتح مشغل الأذان والدعاء.`,
-              channelId: exactChannelId,
+              channelId: ANDROID_CHANNEL_IDS.ADHAN,
               smallIcon: 'ic_stat_yaqeen',
               iconColor: '#184534',
               schedule: { at: new Date(exactUtcMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1061,7 +1232,7 @@ export async function scheduleAndroidPrayerNotifications(
                 tag: `yaqeen-adhan-${localParts.dateKey}-${key}`,
                 kind: 'adhan',
                 type: 'speech',
-                silentSpeech: exactChannelId === ANDROID_CHANNELS.SILENT_SPEECH,
+                silentSpeech: nativeAdhanActive,
                 isSpeech: true,
                 prayer: key,
                 label: `أذان ${prayerName}`,
@@ -1077,8 +1248,14 @@ export async function scheduleAndroidPrayerNotifications(
       }
     }
 
-    // Keep nearest upcoming prayer/pre-prayer alerts (reserve headroom for Salawat & Istighfar)
-    rawCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
+    const overlapsAdhan = (fireMs: number): boolean =>
+      adhanTimesMs.some((at) => Math.abs(at - fireMs) <= ADHAN_PRIORITY_WINDOW_MS);
+
+    const maxTotal = isAndroid ? MAX_SCHEDULED_ANDROID_ALERTS : MAX_SCHEDULED_IOS_ALERTS;
+    const maxSalawat = isAndroid ? MAX_SCHEDULED_SALAWAT_ALERTS_ANDROID : MAX_SCHEDULED_SALAWAT_ALERTS_IOS;
+    const maxIstighfar = isAndroid ? MAX_SCHEDULED_ISTIGHFAR_ALERTS_ANDROID : MAX_SCHEDULED_ISTIGHFAR_ALERTS_IOS;
+    const maxDhikr = isAndroid ? MAX_SCHEDULED_DHIKR_ALERTS_ANDROID : MAX_SCHEDULED_DHIKR_ALERTS_IOS;
+
     const salawatEnabled = Boolean(
       settings.salawatEnabled &&
         Number.isFinite(settings.salawatIntervalMinutes) &&
@@ -1089,6 +1266,12 @@ export async function scheduleAndroidPrayerNotifications(
         Number.isFinite(settings.istighfarIntervalMinutes) &&
         settings.istighfarIntervalMinutes > 0
     );
+    const dhikrEnabled = Boolean(
+      (settings.dhikrEnabled ?? true) &&
+        Number.isFinite(settings.dhikrIntervalMinutes ?? settings.salawatIntervalMinutes ?? 30) &&
+        (settings.dhikrIntervalMinutes ?? settings.salawatIntervalMinutes ?? 30) > 0
+    );
+
     const parseHHMM = (raw: string | undefined, fallbackH: number, fallbackM: number): [number, number] => {
       if (!raw || typeof raw !== 'string') return [fallbackH, fallbackM];
       const match = raw.trim().match(/^(\d{1,2}):(\d{2})$/);
@@ -1107,8 +1290,8 @@ export async function scheduleAndroidPrayerNotifications(
       url: string;
     }> = [];
 
-    if (isAndroidNative()) {
-      for (const dayOffset of [0, 1, 2]) {
+    if (isAndroid) {
+      for (const dayOffset of [0, 1, 2, 3, 4, 5, 6]) {
         const refUtc = new Date(nowMs + dayOffset * 86_400_000);
         const lp = getCityLocalParts(refUtc, tz, city.timezoneOffset);
         const dayMidnightUtcMs = Date.UTC(lp.year, lp.month - 1, lp.day, 0, 0, 0) - lp.offsetHours * 3_600_000;
@@ -1134,7 +1317,7 @@ export async function scheduleAndroidPrayerNotifications(
           kind: string,
           url: string
         ) => {
-          if (timeMs > nowMs + 15_000) {
+          if (timeMs > nowMs + 15_000 && !overlapsAdhan(timeMs)) {
             dailyReminderCandidates.push({
               fireAtMs: timeMs,
               nid: `local-${key}-${lp.dateKey}`,
@@ -1226,50 +1409,43 @@ export async function scheduleAndroidPrayerNotifications(
       dailyReminderCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
     }
 
-    const reservedDaily = Math.min(10, dailyReminderCandidates.length);
-    const reservedDhikr =
-      (salawatEnabled ? MAX_SCHEDULED_SALAWAT_ALERTS : 0) +
-      (istighfarEnabled ? MAX_SCHEDULED_ISTIGHFAR_ALERTS : 0) +
-      reservedDaily;
-    const maxPrayerSlice = Math.max(15, MAX_SCHEDULED_PRAYER_ALERTS - reservedDhikr);
-    const selected: LocalNotificationSchema[] = rawCandidates
-      .slice(0, maxPrayerSlice)
-      .map((item) => item.notif);
+    adhanCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
+    reminderCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
 
-    // 3b) Also schedule upcoming recurring Salawat & Istighfar reminders on Android
-    //     so they genuinely fire & speak in Arabic even when the WebView is backgrounded!
-    const dhikrUsedIds = new Set<number>();
-    const allocateDhikrId = (nid: string): number => {
-      let hash = 2166136261;
-      for (let i = 0; i < nid.length; i += 1) {
-        hash ^= nid.charCodeAt(i);
-        hash = Math.imul(hash, 16777619);
-      }
-      const range = DHIKR_ALARM_ID_MAX - DHIKR_ALARM_ID_MIN;
-      let id = DHIKR_ALARM_ID_MIN + 1 + ((hash >>> 0) % range);
-      while (dhikrUsedIds.has(id)) {
-        id = id >= DHIKR_ALARM_ID_MAX ? DHIKR_ALARM_ID_MIN + 1 : id + 1;
-      }
-      dhikrUsedIds.add(id);
-      return id;
-    };
+    const selected: LocalNotificationSchema[] = [];
+    // Adhan ALWAYS gets top priority across all 7 days
+    const adhanSlice = isAndroid ? adhanCandidates : adhanCandidates.slice(0, 20);
+    for (const item of adhanSlice) {
+      selected.push(item.notif);
+      counts.adhan += 1;
+    }
 
-    if (salawatEnabled && isAndroidNative()) {
+    const reminderBudget = isAndroid
+      ? reminderCandidates.length
+      : Math.max(0, Math.min(reminderCandidates.length, maxTotal - selected.length - 12));
+    for (const item of reminderCandidates.slice(0, reminderBudget)) {
+      selected.push(item.notif);
+      counts.prayer_reminder += 1;
+    }
+
+    // 3b) Recurring Salawat (channel: 'salawat')
+    if (salawatEnabled) {
       const intervalMin = Math.max(10, Math.floor(settings.salawatIntervalMinutes));
       const startHour = Number.isFinite(settings.salawatStartHour) ? settings.salawatStartHour : 7;
       const endHour = Number.isFinite(settings.salawatEndHour) ? settings.salawatEndHour : 23;
       let added = 0;
-      for (let step = 1; step <= 72 && added < MAX_SCHEDULED_SALAWAT_ALERTS; step += 1) {
+      for (let step = 1; step <= 260 && added < maxSalawat && selected.length < maxTotal; step += 1) {
         const fireMs = nowMs + step * intervalMin * 60_000;
         const localAt = getCityLocalParts(new Date(fireMs), tz, city.timezoneOffset);
         if (localAt.hour < startHour || localAt.hour > endHour) continue;
+        if (overlapsAdhan(fireMs)) continue;
         const phrase = SALAWAT_PHRASES[(step - 1) % SALAWAT_PHRASES.length];
         const nid = `local-salawat-${localAt.dateKey}-${localAt.hour}-${localAt.minute}`;
         selected.push({
-          id: allocateDhikrId(nid),
+          id: allocateTypedId('salawat', nid),
           title: 'صلِّ على محمد ﷺ',
           body: phrase,
-          channelId: ANDROID_CHANNELS.REMINDERS,
+          channelId: ANDROID_CHANNEL_IDS.SALAWAT,
           smallIcon: 'ic_stat_yaqeen',
           iconColor: '#9A7B3E',
           schedule: { at: new Date(fireMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1287,23 +1463,26 @@ export async function scheduleAndroidPrayerNotifications(
           },
         });
         added += 1;
+        counts.salawat += 1;
       }
     }
 
-    if (istighfarEnabled && isAndroidNative()) {
+    // 3c) Recurring Istighfar (channel: 'istighfar')
+    if (istighfarEnabled) {
       const intervalMin = Math.max(10, Math.floor(settings.istighfarIntervalMinutes));
       let added = 0;
-      for (let step = 1; step <= 72 && added < MAX_SCHEDULED_ISTIGHFAR_ALERTS; step += 1) {
+      for (let step = 1; step <= 260 && added < maxIstighfar && selected.length < maxTotal; step += 1) {
         const fireMs = nowMs + step * intervalMin * 60_000;
         const localAt = getCityLocalParts(new Date(fireMs), tz, city.timezoneOffset);
         if (localAt.hour < 7 || localAt.hour > 23) continue;
+        if (overlapsAdhan(fireMs)) continue;
         const phrase = ISTIGHFAR_PHRASES[(step - 1) % ISTIGHFAR_PHRASES.length];
         const nid = `local-istighfar-${localAt.dateKey}-${localAt.hour}-${localAt.minute}`;
         selected.push({
-          id: allocateDhikrId(nid),
-          title: 'ذكر واستغفار وتسبيح',
+          id: allocateTypedId('istighfar', nid),
+          title: 'أستغفر الله العظيم',
           body: phrase,
-          channelId: ANDROID_CHANNELS.REMINDERS,
+          channelId: ANDROID_CHANNEL_IDS.ISTIGHFAR,
           smallIcon: 'ic_stat_yaqeen',
           iconColor: '#184534',
           schedule: { at: new Date(fireMs), allowWhileIdle: allowWhileIdlePreferred },
@@ -1315,19 +1494,63 @@ export async function scheduleAndroidPrayerNotifications(
             silentSpeech: false,
             isSpeech: true,
             playAdhan: false,
-            label: 'ذكر واستغفار وتسبيح',
+            label: 'أستغفر الله العظيم',
             text: phrase,
             url: '/?kind=istighfar',
           },
         });
         added += 1;
+        counts.istighfar += 1;
       }
     }
 
-    if (dailyReminderCandidates.length > 0 && isAndroidNative()) {
-      for (const rem of dailyReminderCandidates.slice(0, 10)) {
+    // 3d) Recurring «اذكر الله» (channel: 'dhikr') — offset slightly so it doesn't collide with Salawat
+    if (dhikrEnabled) {
+      const intervalMin = Math.max(
+        10,
+        Math.floor(settings.dhikrIntervalMinutes ?? settings.salawatIntervalMinutes ?? 30)
+      );
+      const startHour = Number.isFinite(settings.dhikrStartHour) ? (settings.dhikrStartHour as number) : 7;
+      const endHour = Number.isFinite(settings.dhikrEndHour) ? (settings.dhikrEndHour as number) : 23;
+      const phaseShiftMs = Math.round(intervalMin * 0.5) * 60_000;
+      let added = 0;
+      for (let step = 0; step <= 260 && added < maxDhikr && selected.length < maxTotal; step += 1) {
+        const fireMs = nowMs + phaseShiftMs + step * intervalMin * 60_000;
+        if (fireMs <= nowMs + 60_000) continue;
+        const localAt = getCityLocalParts(new Date(fireMs), tz, city.timezoneOffset);
+        if (localAt.hour < startHour || localAt.hour > endHour) continue;
+        if (overlapsAdhan(fireMs)) continue;
+        const nid = `local-dhikr-${localAt.dateKey}-${localAt.hour}-${localAt.minute}`;
         selected.push({
-          id: allocateDhikrId(rem.nid),
+          id: allocateTypedId('dhikr', nid),
+          title: 'اذكر الله',
+          body: DHIKR_PHRASE,
+          channelId: ANDROID_CHANNEL_IDS.DHIKR,
+          smallIcon: 'ic_stat_yaqeen',
+          iconColor: '#184534',
+          schedule: { at: new Date(fireMs), allowWhileIdle: allowWhileIdlePreferred },
+          extra: {
+            nid,
+            tag: `yaqeen-dhikr-${nid}`,
+            kind: 'dhikr',
+            type: 'speech',
+            silentSpeech: false,
+            isSpeech: true,
+            playAdhan: false,
+            label: 'اذكر الله',
+            text: DHIKR_PHRASE,
+            url: '/?kind=dhikr',
+          },
+        });
+        added += 1;
+        counts.dhikr += 1;
+      }
+    }
+
+    if (dailyReminderCandidates.length > 0 && isAndroid) {
+      for (const rem of dailyReminderCandidates.slice(0, Math.min(28, Math.max(0, maxTotal - selected.length)))) {
+        selected.push({
+          id: allocateTypedId('daily', rem.nid),
           title: rem.title,
           body: rem.body,
           channelId: ANDROID_CHANNELS.REMINDERS,
@@ -1347,12 +1570,24 @@ export async function scheduleAndroidPrayerNotifications(
             url: rem.url,
           },
         });
+        counts.daily += 1;
       }
     }
 
-    const cappedSelected = selected.slice(0, MAX_SCHEDULED_PRAYER_ALERTS);
+    const cappedSelected = selected.slice(0, maxTotal);
     if (cappedSelected.length === 0) {
-      return 0;
+      writeLocalJson(LS_SCHEDULE_META_KEY, {
+        lastScheduledAt: nowMs,
+        count: 0,
+        exactAlarmStatus,
+        fallbackUsed: false,
+        cityId: city.id,
+        cityName: city.name,
+        methodId,
+        dateKey: todayParts.dateKey,
+        counts,
+      } satisfies NativeScheduleMeta);
+      return { total: 0, counts, missingRawSounds, error: null };
     }
 
     // 4) Schedule NEW batch first via OS AlarmManager (with safe fallbacks for restricted ROMs / icons)
@@ -1375,7 +1610,6 @@ export async function scheduleAndroidPrayerNotifications(
         const msg2 = err2 instanceof Error ? err2.message : String(err2);
         fallbackError = `relaxed: ${msg2}`.slice(0, 180);
         console.warn('[YaqeenNotifications] Relaxed schedule failed, retrying without smallIcon:', err2);
-        // Final fallback without custom smallIcon in case a ROM rejects the drawable name
         const minimal = relaxed.map(({ smallIcon: _si, ...rest }) => rest);
         await LocalNotifications.schedule({ notifications: minimal });
       }
@@ -1403,13 +1637,14 @@ export async function scheduleAndroidPrayerNotifications(
       cityName: city.name,
       methodId,
       dateKey: todayParts.dateKey,
+      counts,
       ...(fallbackError ? { lastError: fallbackError } : {}),
     } satisfies NativeScheduleMeta);
 
-    return cappedSelected.length;
+    return { total: cappedSelected.length, counts, missingRawSounds, error: fallbackError };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error('[YaqeenNotifications] scheduleAndroidPrayerNotifications failed:', err);
+    console.error('[YaqeenNotifications] scheduleAndroidPrayerNotificationsWithReport failed:', err);
     writeLocalJson(LS_SCHEDULE_META_KEY, {
       lastScheduledAt: existingMeta?.lastScheduledAt ?? 0,
       count: existingMeta?.count ?? 0,
@@ -1419,9 +1654,129 @@ export async function scheduleAndroidPrayerNotifications(
       cityName: city.name,
       methodId,
       dateKey: todayParts.dateKey,
+      counts: existingMeta?.counts ?? counts,
       lastError: msg.slice(0, 180),
     } satisfies NativeScheduleMeta);
-    return 0;
+    return { total: 0, counts, missingRawSounds, error: msg.slice(0, 180) };
+  }
+}
+
+export async function scheduleAndroidPrayerNotifications(
+  settings: NotificationSettings,
+  city: CityInfo,
+  methodId: CalculationMethodId,
+  options?: { requestPermissionIfNeeded?: boolean }
+): Promise<number> {
+  const report = await scheduleAndroidPrayerNotificationsWithReport(settings, city, methodId, options);
+  return report.total;
+}
+
+/**
+ * Schedules a dedicated 10-second test notification for ONE of the 5 independent types
+ * on its own channel so the user can close the app from Recents and verify delivery.
+ */
+export async function scheduleSingleTypeTest10s(
+  kind: YaqeenAlertType,
+  settings: NotificationSettings,
+  cityName: string
+): Promise<{ ok: boolean; error?: string; channelId: string; missingRawSound: boolean }> {
+  const channelId = ANDROID_CHANNEL_IDS[kind.toUpperCase() as keyof typeof ANDROID_CHANNEL_IDS];
+  const missingRaw = getMissingRawSounds().includes(kind);
+  if (!isCapacitorNative() || !isPluginAvailable('LocalNotifications')) {
+    return {
+      ok: false,
+      channelId,
+      missingRawSound: missingRaw,
+      error: 'اختبار إغلاق التطبيق متاح داخل تطبيق أندرويد فقط (ليس داخل المتصفح).',
+    };
+  }
+  try {
+    const perms = await LocalNotifications.checkPermissions();
+    if (perms.display !== 'granted') {
+      const req = await LocalNotifications.requestPermissions();
+      if (req.display !== 'granted') {
+        return {
+          ok: false,
+          channelId,
+          missingRawSound: missingRaw,
+          error: 'تم رفض إذن الإشعارات (POST_NOTIFICATIONS).',
+        };
+      }
+    }
+    if (isAndroidNative()) {
+      await ensureYaqeenAndroidChannels();
+    }
+    const exactAlarmStatus = await checkExactAlarmPermission();
+    const fireAt = new Date(Date.now() + 10_000);
+    const nid = `test10s-${kind}-${Date.now()}`;
+
+    const map: Record<YaqeenAlertType, { id: number; title: string; body: string; color: string; playAdhan: boolean }> = {
+      adhan: {
+        id: TEST_NOTIF_ID_ADHAN,
+        title: 'اختبار الأذان (بعد ١٠ ثوانٍ)',
+        body: `حان الآن موعد الأذان في ${cityName} — قناة ${ANDROID_CHANNEL_IDS.ADHAN}.`,
+        color: '#184534',
+        playAdhan: true,
+      },
+      prayer_reminder: {
+        id: TEST_NOTIF_ID_PRE_PRAYER,
+        title: 'اختبار تنبيه ما قبل الصلاة (بعد ١٠ ثوانٍ)',
+        body: `اقتربت الصلاة في ${cityName} — قناة ${ANDROID_CHANNEL_IDS.PRAYER_REMINDER}.`,
+        color: '#184534',
+        playAdhan: false,
+      },
+      salawat: {
+        id: TEST_NOTIF_ID_SALAWAT,
+        title: 'صلِّ على محمد ﷺ',
+        body: 'اللهم صلِّ على سيدنا محمد',
+        color: '#9A7B3E',
+        playAdhan: false,
+      },
+      istighfar: {
+        id: TEST_NOTIF_ID_ISTIGHFAR,
+        title: 'الاستغفار',
+        body: 'أستغفر الله العظيم',
+        color: '#184534',
+        playAdhan: false,
+      },
+      dhikr: {
+        id: TEST_NOTIF_ID_DHIKR,
+        title: 'اذكر الله',
+        body: DHIKR_PHRASE,
+        color: '#184534',
+        playAdhan: false,
+      },
+    };
+    const spec = map[kind];
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: spec.id,
+          title: spec.title,
+          body: spec.body,
+          channelId,
+          smallIcon: 'ic_stat_yaqeen',
+          iconColor: spec.color,
+          schedule: { at: fireAt, allowWhileIdle: exactAlarmStatus !== 'denied' },
+          extra: {
+            nid,
+            tag: `yaqeen-test10s-${kind}`,
+            kind: kind === 'prayer_reminder' ? 'prayer-reminder' : kind,
+            type: 'speech',
+            isSpeech: true,
+            playAdhan: spec.playAdhan,
+            voiceId: settings.adhanVoiceId,
+            label: spec.title,
+            text: spec.body,
+            url: '/',
+          },
+        },
+      ],
+    });
+    return { ok: true, channelId, missingRawSound: missingRaw };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, channelId, missingRawSound: missingRaw, error: msg.slice(0, 180) };
   }
 }
 
@@ -1547,6 +1902,24 @@ export async function sendNativeDiagnosticNotification(
         label: title,
         text: istText,
         url: '/?kind=istighfar',
+      };
+    } else if (kind === 'dhikr') {
+      notifId = TEST_NOTIF_ID_DHIKR;
+      const dhikrText = customBody?.trim() || DHIKR_PHRASE;
+      title = customTitle?.trim() || 'اذكر الله';
+      body = dhikrText;
+      channelId = ANDROID_CHANNEL_IDS.DHIKR;
+      extra = {
+        nid,
+        tag: `yaqeen-diag-dhikr-${nid}`,
+        kind: 'dhikr',
+        type: 'speech',
+        silentSpeech: false,
+        isSpeech: true,
+        playAdhan: false,
+        label: title,
+        text: dhikrText,
+        url: '/?kind=dhikr',
       };
     } else if (kind === 'nafaha') {
       notifId = TEST_NOTIF_ID_NAFAHA;
@@ -1704,12 +2077,23 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
   let nextPrayerAlarm: { id: number; title?: string; at?: string } | null = null;
   let pendingTotalCount = 0;
   let pendingPrayerCount = 0;
+  const pendingCountsByType: ScheduleCounts = emptyScheduleCounts();
   let pendingReadFailed: string | null = null;
   if (native && isPluginAvailable('LocalNotifications')) {
     try {
       const pending = await LocalNotifications.getPending();
       const items = pending?.notifications ?? [];
       pendingTotalCount = items.length;
+      for (const n of items) {
+        if (typeof n.id !== 'number') continue;
+        for (const key of Object.keys(TYPE_ID_RANGES) as Array<keyof typeof TYPE_ID_RANGES>) {
+          const [minId, maxId] = TYPE_ID_RANGES[key];
+          if (n.id >= minId && n.id <= maxId) {
+            pendingCountsByType[key] += 1;
+            break;
+          }
+        }
+      }
       const normalized = items
         .map((n) => {
           const atDate = n.schedule?.at ? new Date(n.schedule.at) : null;
@@ -1755,6 +2139,8 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     }
   }
 
+  const missingRawSounds = getMissingRawSounds();
+
   return {
     isNative: native,
     isAndroid: android,
@@ -1769,6 +2155,8 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     channelsCount,
     pendingCount: pendingReadFailed ? (meta?.count ?? 0) : pendingTotalCount,
     pendingPrayerCount,
+    pendingCountsByType: pendingReadFailed ? (meta?.counts ?? pendingCountsByType) : pendingCountsByType,
+    missingRawSounds,
     pendingPreview: pendingList,
     nextPrayerAlarm,
     lastScheduledAt: meta?.lastScheduledAt ?? null,
