@@ -1429,6 +1429,7 @@ export default function App() {
       } catch {
         // ignore channel errors
       }
+      void scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId).catch(() => undefined);
       try {
         void initOneSignalIfConfigured({ requestPermission: false })
           .then((res) => {
