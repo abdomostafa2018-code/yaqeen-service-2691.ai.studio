@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "358455155207",
+    "project_id": "yaqeen-9f271",
+    "storage_bucket": "yaqeen-9f271.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:358455155207:android:481698605b8e07761f28a2",
+        "android_client_info": {
+          "package_name": "studio.yaqeen.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBrqWHUdpji80bxIIzibeKeV6f12qTiWJA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
