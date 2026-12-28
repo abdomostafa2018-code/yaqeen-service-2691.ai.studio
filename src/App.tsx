@@ -132,7 +132,12 @@ import {
   scheduleAndroidPrayerNotifications,
   sendNativeDiagnosticNotification,
 } from './lib/androidBridge';
-import { initOneSignalIfConfigured } from './lib/oneSignal';
+import {
+  initOneSignalIfConfigured,
+  requestOneSignalPermission,
+  sendOneSignalTestPush,
+  syncOneSignalUserTags,
+} from './lib/oneSignal';
 import { pickRandomDhikrNotification } from './hooks/useAppNotifications';
 
 const PrayerGuideView = lazy(() => import('./components/PrayerGuideView').then((m) => ({ default: m.PrayerGuideView })));
@@ -1404,20 +1409,38 @@ export default function App() {
     };
   }, [notifSettings, selectedCity, methodId, notifPermission]);
 
-  // Native Capacitor: ensure channels exist, pre-cache Adhan/Iqamah/Dhikr audio offline on Android, and schedule prayer + dhikr alerts on open, settings/city/method change, new day, and app resume
+  // Native Capacitor: initialize OneSignal + FCM, ensure Android _v2 audio channels exist,
+  // pre-cache Adhan audio, and sync all user preferences/city to OneSignal as Tags.
+  // (Foreground JS reminder timers are disabled on Android native — scheduled pushes come from OneSignal server.)
   useEffect(() => {
-    if (!isCapacitorNative()) return;
-    const runSchedule = () => {
+    const syncTimer = window.setTimeout(() => {
+      void syncOneSignalUserTags(notifSettings, selectedCity, methodId).catch(() => undefined);
+    }, 350);
+
+    if (!isCapacitorNative()) {
+      return () => {
+        window.clearTimeout(syncTimer);
+      };
+    }
+
+    const runNativeSync = () => {
       try {
-        void ensureYaqeenAndroidChannels()
-          .then(() =>
-            scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId, {
-              requestPermissionIfNeeded: Boolean(notifSettings.masterEnabled),
-            })
-          )
+        void ensureYaqeenAndroidChannels().catch(() => undefined);
+      } catch {
+        // ignore channel errors
+      }
+      try {
+        void initOneSignalIfConfigured({ requestPermission: false })
+          .then((res) => {
+            if (res.permissionGranted) {
+              setNotifPermission('granted');
+              setPushActive(true);
+            }
+            return syncOneSignalUserTags(notifSettings, selectedCity, methodId);
+          })
           .catch(() => undefined);
       } catch {
-        // ignore native scheduling errors to prevent startup/resume crash
+        // ignore OneSignal init errors to prevent startup/resume crash
       }
       if (isAndroidNative()) {
         try {
@@ -1427,9 +1450,10 @@ export default function App() {
         }
       }
     };
-    runSchedule();
+
+    runNativeSync();
     const runResumeCheck = () => {
-      runSchedule();
+      runNativeSync();
       try {
         if (localStorage.getItem(EXACT_ALARM_RESUME_KEY) === '1') {
           localStorage.removeItem(EXACT_ALARM_RESUME_KEY);
@@ -1442,6 +1466,7 @@ export default function App() {
     };
     const removeResume = registerNativeResumeListener(runResumeCheck);
     const onOnline = () => {
+      void syncOneSignalUserTags(notifSettings, selectedCity, methodId).catch(() => undefined);
       if (isAndroidNative()) {
         try {
           void preloadAllAndroidAdhanAudio().catch(() => undefined);
@@ -1452,6 +1477,7 @@ export default function App() {
     };
     window.addEventListener('online', onOnline);
     return () => {
+      window.clearTimeout(syncTimer);
       removeResume();
       window.removeEventListener('online', onOnline);
     };
@@ -1753,16 +1779,26 @@ export default function App() {
       setPushBusy(true);
       setPushFeedback(null);
       try {
+        await ensureYaqeenAndroidChannels().catch(() => undefined);
         const perms = await requestNativeNotificationPermissions();
-        if (perms.local === 'granted') {
+        const osInit = await initOneSignalIfConfigured({ requestPermission: true });
+        const granted = Boolean(osInit.permissionGranted) || perms.local === 'granted';
+        if (granted) {
           setNotifPermission('granted');
-          setPushActive(true);
-          const count = await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId);
-          void initOneSignalIfConfigured();
-          const msg = `تم تفعيل إشعارات التطبيق وجدولة ${count} تنبيه للأذان وما قبل الصلاة بنجاح.`;
-          setPushFeedback({ type: 'success', text: msg });
-          pushAlert('تم تفعيل الإشعارات', msg, false);
-          return true;
+          await syncOneSignalUserTags(notifSettings, selectedCity, methodId);
+          if (osInit.subscriptionId) {
+            setPushActive(true);
+            const msg = 'تم تفعيل إشعارات OneSignal وFirebase ومزامنة اختياراتك ومدينتك بنجاح — ستصلك الإشعارات حتى والتطبيق مغلق تماماً.';
+            setPushFeedback({ type: 'success', text: msg });
+            pushAlert('تم تفعيل الإشعارات', msg, false);
+            return true;
+          }
+          setPushActive(false);
+          const msg =
+            osInit.reason ||
+            'تم منح إذن الإشعارات بنجاح، لكن معرّف OneSignal/FCM لم يُسجَّل بعد. تأكد من إضافة ملف google-services.json وربط Firebase في لوحة OneSignal وإعادة بناء التطبيق.';
+          setPushFeedback({ type: 'warning', text: msg });
+          return false;
         }
         if (perms.local === 'denied') {
           setNotifPermission('denied');
@@ -1848,6 +1884,75 @@ export default function App() {
 
   const handleRequestPermission = () => {
     void handleEnableBackgroundPush();
+  };
+
+  // Update notification settings AND immediately request POST_NOTIFICATIONS
+  // the moment the user turns ON any notification toggle, then sync tags to OneSignal.
+  const handleUpdateNotifSettings = (patch: Partial<NotificationSettings>) => {
+    const toggleKeys: Array<keyof NotificationSettings> = [
+      'masterEnabled',
+      'adhanAutoPlay',
+      'tenMinReminderEnabled',
+      'salawatEnabled',
+      'istighfarEnabled',
+      'dhikrEnabled',
+      'nafahatEnabled',
+      'morningAdhkarEnabled',
+      'eveningAdhkarEnabled',
+      'wirdReminderEnabled',
+      'qiyamEnabled',
+      'sadaqahEnabled',
+      'waterEnabled',
+      'fridayEnabled',
+      'fastingEnabled',
+      'medicationsEnabled',
+      'customHabitsEnabled',
+    ];
+    let enabledSomething = toggleKeys.some(
+      (k) => patch[k] === true && notifSettings[k] !== true
+    );
+    if (!enabledSomething && patch.prayersEnabled) {
+      const prayerList = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
+      enabledSomething = prayerList.some(
+        (pk) => patch.prayersEnabled?.[pk] === true && !notifSettings.prayersEnabled[pk]
+      );
+    }
+
+    const nextSettings: NotificationSettings = {
+      ...notifSettings,
+      ...patch,
+    };
+    setNotifSettings(nextSettings);
+
+    if (enabledSomething) {
+      if (isCapacitorNative()) {
+        void (async () => {
+          const osGranted = await requestOneSignalPermission();
+          const nativePerms = await requestNativeNotificationPermissions().catch(() => null);
+          const granted = osGranted || nativePerms?.local === 'granted';
+          if (granted) {
+            setNotifPermission('granted');
+            setPushActive(true);
+            await syncOneSignalUserTags(nextSettings, selectedCity, methodId);
+          } else if (nativePerms?.local === 'denied') {
+            setNotifPermission('denied');
+            setPushActive(false);
+          }
+        })();
+      } else {
+        void requestOneSignalPermission();
+        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
+          void Notification.requestPermission()
+            .then((perm) => {
+              setNotifPermission(perm);
+              if (perm === 'granted') {
+                void syncOneSignalUserTags(nextSettings, selectedCity, methodId);
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
+    }
   };
 
   const triggerBarTest = async (
@@ -2056,8 +2161,9 @@ export default function App() {
     });
   };
 
-  // Real-time reminder scheduler (runs every 20s)
+  // Real-time reminder scheduler (Web/PWA only — native Android uses OneSignal + FCM server push so alerts arrive when app is completely closed)
   useEffect(() => {
+    if (isAndroidNative()) return;
     if (!notifSettings.masterEnabled) return;
 
     const checkReminders = () => {
@@ -3880,9 +3986,7 @@ export default function App() {
             prayerLogByDate={prayerLogByDate}
             onSetPrayerStatus={handleSetPrayerStatus}
             notifSettings={notifSettings}
-            onUpdateNotifSettings={(patch) =>
-              setNotifSettings((prev) => ({ ...prev, ...patch }))
-            }
+            onUpdateNotifSettings={handleUpdateNotifSettings}
           />
         )}
 
@@ -4463,7 +4567,7 @@ export default function App() {
         isOpen={notifOpen}
         onClose={() => setNotifOpen(false)}
         settings={notifSettings}
-        onUpdate={(patch) => setNotifSettings((prev) => ({ ...prev, ...patch }))}
+        onUpdate={handleUpdateNotifSettings}
         onResetDefaults={() => setNotifSettings(DEFAULT_NOTIF_SETTINGS)}
         permission={notifPermission}
         onRequestPermission={handleRequestPermission}
@@ -4485,7 +4589,54 @@ export default function App() {
         }}
         onTestNafaha={() => {
           const sample = pickRandomDhikrNotification('nafaha');
-          void triggerBarTest(sample.kind, sample.title, sample.body);
+          setPushFeedback(null);
+          void (async () => {
+            const res = await sendOneSignalTestPush({
+              kind: 'nafaha',
+              title: sample.title,
+              body: sample.body,
+              androidChannelId: 'dhikr_v2',
+            });
+            if (res.ok) {
+              const entry: ActiveToast = {
+                id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                title: sample.title,
+                body: sample.body,
+                timestamp: Date.now(),
+                kind: 'nafaha',
+                voiceId: notifSettings.adhanVoiceId,
+                label: sample.title,
+                isFajr: false,
+              };
+              setNotifHistory((prev) => {
+                const next = [entry, ...prev].slice(0, 20);
+                try {
+                  localStorage.setItem('yaqeen_notif_history_v1', JSON.stringify(next));
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+              setUnreadNotifs((c) => c + 1);
+              setPushFeedback({
+                type: 'success',
+                text: 'تم إرسال نفحة قرآنية عبر OneSignal Push من الخادم بنجاح — ستصلك حتى والتطبيق مغلق تماماً.',
+              });
+              return;
+            }
+            if (!isCapacitorNative() && res.noSubscription) {
+              setPushFeedback({
+                type: 'warning',
+                text: `${res.error} — تم استخدام بديل الإشعار المحلي على المتصفح.`,
+              });
+              void triggerBarTest(sample.kind, sample.title, sample.body);
+              return;
+            }
+            setPushFeedback({
+              type: res.missingKey ? 'warning' : 'error',
+              text: res.error || 'تعذّر إرسال إشعار النفحة القرآنية عبر OneSignal.',
+            });
+          })();
         }}
         onTestAdhan={(voiceId) => {
           stopAllAppAudio('adhan');

@@ -1046,8 +1046,821 @@ app.post('/api/push/tick', async (req, res) => {
     res.status(401).json({ error: 'غير مصرح بتشغيل جدولة الإشعارات.' });
     return;
   }
-  const result = await checkServerPushReminders();
-  res.json({ ok: true, vapidReady, ...result });
+  const [result, oneSignal] = await Promise.all([
+    checkServerPushReminders(),
+    checkOneSignalScheduledReminders(),
+  ]);
+  res.json({ ok: true, vapidReady, ...result, oneSignal });
+});
+
+// ============================================================
+// OneSignal Server Push (Android FCM + Web Tag-Based Delivery)
+// ============================================================
+const DEFAULT_ONESIGNAL_APP_ID = '6f4d8e5a-5d91-41d5-b936-a90d0794d3db';
+const ALLOWED_ONESIGNAL_ANDROID_CHANNELS = new Set([
+  'adhan_v2',
+  'prayer_reminder_v2',
+  'salawat_v2',
+  'istighfar_v2',
+  'dhikr_v2',
+]);
+const ALLOWED_ONESIGNAL_KINDS = new Set([
+  'general',
+  'salawat',
+  'istighfar',
+  'dhikr',
+  'nafaha',
+  'adhan',
+  'prayer-reminder',
+]);
+const ALLOWED_CAPACITOR_ORIGINS = new Set([
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+]);
+const ONESIGNAL_SUB_ID_RE = /^[A-Za-z0-9-]{16,80}$/;
+
+function getOneSignalConfig(): { appId: string; restApiKey: string; configured: boolean } {
+  const appId = process.env.ONESIGNAL_APP_ID?.trim() || DEFAULT_ONESIGNAL_APP_ID;
+  const restApiKey = process.env.ONESIGNAL_REST_API_KEY?.trim() || '';
+  return {
+    appId,
+    restApiKey,
+    configured: Boolean(appId && restApiKey),
+  };
+}
+
+function defaultChannelForKind(kind: string): string {
+  switch (kind) {
+    case 'adhan':
+      return 'adhan_v2';
+    case 'prayer-reminder':
+      return 'prayer_reminder_v2';
+    case 'salawat':
+      return 'salawat_v2';
+    case 'istighfar':
+      return 'istighfar_v2';
+    case 'dhikr':
+    case 'nafaha':
+    default:
+      return 'dhikr_v2';
+  }
+}
+
+type OneSignalFilterEntry =
+  | { field: 'tag'; key: string; relation: '=' | '!=' | '>' | '<' | 'exists'; value?: string }
+  | { operator: 'OR' | 'AND' };
+
+interface OneSignalSendInput {
+  title: string;
+  body: string;
+  kind: string;
+  androidChannelId?: string;
+  includeSubscriptionIds?: string[];
+  filters?: OneSignalFilterEntry[];
+  ttlSeconds?: number;
+  idempotencyKey?: string;
+  data?: Record<string, unknown>;
+}
+
+async function sendOneSignalNotification(
+  input: OneSignalSendInput
+): Promise<{ ok: boolean; id?: string; status?: number; error?: string; missingKey?: boolean }> {
+  const cfg = getOneSignalConfig();
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      missingKey: true,
+      error:
+        'مفتاح ONESIGNAL_REST_API_KEY غير مضبوط على الخادم بعد. أضفه في إعدادات الخادم/Secrets لتفعيل إرسال الإشعارات الحقيقي عبر OneSignal.',
+    };
+  }
+
+  const safeChannel =
+    input.androidChannelId && ALLOWED_ONESIGNAL_ANDROID_CHANNELS.has(input.androidChannelId)
+      ? input.androidChannelId
+      : defaultChannelForKind(input.kind);
+
+  const isUrgent = input.kind === 'adhan' || input.kind === 'prayer-reminder';
+  const payload: Record<string, unknown> = {
+    app_id: cfg.appId,
+    target_channel: 'push',
+    headings: { ar: input.title, en: input.title },
+    contents: { ar: input.body, en: input.body },
+    android_channel_id: safeChannel,
+    existing_android_channel_id: safeChannel,
+    priority: isUrgent ? 10 : 8,
+    ttl: typeof input.ttlSeconds === 'number' && input.ttlSeconds > 0 ? Math.floor(input.ttlSeconds) : isUrgent ? 900 : 3600,
+    small_icon: 'ic_stat_yaqeen',
+    data: {
+      kind: input.kind,
+      source: 'yaqeen-onesignal',
+      ...(input.data ?? {}),
+    },
+  };
+
+  if (input.includeSubscriptionIds && input.includeSubscriptionIds.length > 0) {
+    payload.include_subscription_ids = input.includeSubscriptionIds;
+  } else if (input.filters && input.filters.length > 0) {
+    payload.filters = input.filters;
+  } else {
+    return { ok: false, error: 'Missing notification audience.' };
+  }
+
+  if (input.idempotencyKey) {
+    payload.idempotency_key = input.idempotencyKey.slice(0, 128);
+  }
+
+  const authScheme = cfg.restApiKey.startsWith('os_v2_') ? 'Key' : 'Basic';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const resp = await fetch('https://api.onesignal.com/notifications', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json; charset=utf-8',
+        Authorization: `${authScheme} ${cfg.restApiKey}`,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    const json = (await resp.json().catch(() => ({}))) as {
+      id?: string;
+      errors?: unknown;
+    };
+    if (!resp.ok) {
+      const errDetail = Array.isArray(json.errors)
+        ? json.errors.join('، ')
+        : typeof json.errors === 'object' && json.errors !== null
+        ? JSON.stringify(json.errors).slice(0, 200)
+        : `HTTP ${resp.status}`;
+      console.warn(`[onesignal] send failed (status=${resp.status}): ${errDetail}`);
+      return {
+        ok: false,
+        status: resp.status,
+        error: `رفض OneSignal الطلب (${resp.status}): ${errDetail}`,
+      };
+    }
+    if (!json.id) {
+      const errDetail = Array.isArray(json.errors) ? json.errors.join('، ') : 'لا يوجد مشترك مطابق.';
+      return {
+        ok: false,
+        status: resp.status,
+        error: `لم يُرسَل الإشعار إلى أي جهاز: ${errDetail}`,
+      };
+    }
+    return { ok: true, id: json.id, status: resp.status };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[onesignal] network error: ${msg}`);
+    return { ok: false, error: `تعذّر الوصول إلى خادم OneSignal: ${msg}` };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Allow Capacitor native WebView origins on /api/onesignal/* (never wildcard CORS)
+app.use('/api/onesignal', (req, res, next) => {
+  const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+  if (origin && ALLOWED_CAPACITOR_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  }
+  if (req.method === 'OPTIONS') {
+    res.status(204).end();
+    return;
+  }
+  next();
+});
+
+app.get('/api/onesignal/status', (_req, res) => {
+  const cfg = getOneSignalConfig();
+  res.json({ configured: cfg.configured, appId: cfg.appId });
+});
+
+// Rate limit test sends per IP to prevent abuse
+const oneSignalTestRateMap = new Map<string, number[]>();
+const ONESIGNAL_TEST_RATE_WINDOW_MS = 60_000;
+const ONESIGNAL_TEST_RATE_MAX = 12;
+
+app.post('/api/onesignal/send-test', async (req, res) => {
+  const cfg = getOneSignalConfig();
+  if (!cfg.configured) {
+    res.status(503).json({
+      ok: false,
+      missingKey: true,
+      error:
+        'مفتاح ONESIGNAL_REST_API_KEY غير مضبوط على الخادم بعد. أضفه في Settings > Secrets لتعمل تجربة الإشعار الحقيقي.',
+    });
+    return;
+  }
+
+  const ipRaw =
+    (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() ||
+    req.socket.remoteAddress ||
+    'unknown';
+  const now = Date.now();
+  const hits = (oneSignalTestRateMap.get(ipRaw) ?? []).filter(
+    (t) => now - t < ONESIGNAL_TEST_RATE_WINDOW_MS
+  );
+  if (hits.length >= ONESIGNAL_TEST_RATE_MAX) {
+    res.status(429).json({
+      ok: false,
+      error: 'تم إرسال عدة إشعارات تجريبية خلال دقيقة واحدة. انتظر قليلاً ثم أعد المحاولة.',
+    });
+    return;
+  }
+
+  const body = req.body as {
+    subscriptionId?: unknown;
+    kind?: unknown;
+    title?: unknown;
+    body?: unknown;
+    androidChannelId?: unknown;
+    voiceId?: unknown;
+  } | undefined;
+
+  const subscriptionId = typeof body?.subscriptionId === 'string' ? body.subscriptionId.trim() : '';
+  if (!ONESIGNAL_SUB_ID_RE.test(subscriptionId)) {
+    res.status(400).json({ ok: false, error: 'معرّف اشتراك OneSignal غير صالح.' });
+    return;
+  }
+
+  const rawKind = typeof body?.kind === 'string' ? body.kind.trim() : 'nafaha';
+  const kind = ALLOWED_ONESIGNAL_KINDS.has(rawKind) ? rawKind : 'general';
+  const cleanStr = (v: unknown, maxLen: number) =>
+    typeof v === 'string' ? v.replace(/[\u0000-\u001F\u007F]/g, '').trim().slice(0, maxLen) : '';
+
+  let title = cleanStr(body?.title, 120);
+  let textBody = cleanStr(body?.body, 400);
+  if (kind === 'nafaha' && (!title || !textBody)) {
+    const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
+    title = `نفحات قرآنية · ${v.source}`;
+    textBody = `﴿ ${v.text} ﴾ — ${v.reflection}`;
+  } else if (kind === 'salawat' && (!title || !textBody)) {
+    title = 'صلِّ على محمد ﷺ';
+    textBody = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
+  } else if (kind === 'istighfar' && (!title || !textBody)) {
+    title = 'ذكر واستغفار وتسبيح';
+    textBody = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
+  } else if (!title || !textBody) {
+    title = 'تنبيه تجريبي من يقين';
+    textBody = 'إشعار Push حقيقي عبر OneSignal وFirebase Cloud Messaging.';
+  }
+
+  const voiceCandidate = cleanStr(body?.voiceId, 32);
+  const voiceId = VALID_VOICES.has(voiceCandidate) ? voiceCandidate : 'makkah';
+  const requestedChannel = cleanStr(body?.androidChannelId, 40);
+  const androidChannelId = ALLOWED_ONESIGNAL_ANDROID_CHANNELS.has(requestedChannel)
+    ? requestedChannel
+    : defaultChannelForKind(kind);
+
+  hits.push(now);
+  oneSignalTestRateMap.set(ipRaw, hits);
+
+  const result = await sendOneSignalNotification({
+    title,
+    body: textBody,
+    kind,
+    androidChannelId,
+    includeSubscriptionIds: [subscriptionId],
+    ttlSeconds: kind === 'adhan' || kind === 'prayer-reminder' ? 600 : 3600,
+    data: {
+      isTest: true,
+      voiceId,
+      playAdhan: kind === 'adhan',
+      url: '/',
+    },
+  });
+
+  if (!result.ok) {
+    res.status(result.missingKey ? 503 : 502).json(result);
+    return;
+  }
+  res.json({ ok: true, id: result.id });
+});
+
+// Active-schedule index so the server only dispatches OneSignal tag pushes for
+// city/time/interval combinations that real users have enabled (zero empty dashboard spam).
+interface ActiveOneSignalSchedule {
+  cityId: string;
+  prayerLeadMinutes: number;
+  tenMinReminderEnabled: boolean;
+  prayersEnabled: {
+    fajr: boolean;
+    dhuhr: boolean;
+    asr: boolean;
+    maghrib: boolean;
+    isha: boolean;
+  };
+  morningAdhkarTime?: string;
+  eveningAdhkarTime?: string;
+  wirdTime?: string;
+  qiyamTime?: string;
+  sadaqahTime?: string;
+  fridayKahfTime?: string;
+  fridaySalawatTime?: string;
+  fastingTime?: string;
+  salawatInterval?: number;
+  salawatStartHour?: number;
+  salawatEndHour?: number;
+  istighfarInterval?: number;
+  dhikrInterval?: number;
+  dhikrStartHour?: number;
+  dhikrEndHour?: number;
+  nafahatHours?: number;
+  updatedAt: number;
+}
+
+const ONESIGNAL_SCHEDULES_FILE = path.resolve(DATA_DIR, 'onesignal-schedules.json');
+const MAX_ONESIGNAL_SCHEDULES = 500;
+const oneSignalActiveSchedules = new Map<string, ActiveOneSignalSchedule>();
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const VALID_CITY_IDS = new Set(CITIES.map((c) => c.id));
+
+function loadOneSignalSchedules(): void {
+  try {
+    if (!ONESIGNAL_SCHEDULES_FILE.startsWith(DATA_DIR + path.sep) || !fs.existsSync(ONESIGNAL_SCHEDULES_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(ONESIGNAL_SCHEDULES_FILE, 'utf-8'));
+    if (!Array.isArray(raw)) return;
+    for (const item of raw.slice(-MAX_ONESIGNAL_SCHEDULES)) {
+      if (item && typeof item.key === 'string' && item.schedule && VALID_CITY_IDS.has(item.schedule.cityId)) {
+        oneSignalActiveSchedules.set(item.key, item.schedule as ActiveOneSignalSchedule);
+      }
+    }
+  } catch {
+    // ignore corrupt/missing file
+  }
+}
+
+function saveOneSignalSchedules(): void {
+  const arr = Array.from(oneSignalActiveSchedules.entries()).map(([key, schedule]) => ({
+    key,
+    schedule,
+  }));
+  writeFileAtomicSync(ONESIGNAL_SCHEDULES_FILE, JSON.stringify(arr));
+}
+
+loadOneSignalSchedules();
+
+app.post('/api/onesignal/register-schedule', (req, res) => {
+  const body = req.body as {
+    subscriptionId?: unknown;
+    tags?: unknown;
+  } | undefined;
+  const subId = typeof body?.subscriptionId === 'string' ? body.subscriptionId.trim() : '';
+  const tags =
+    body?.tags && typeof body.tags === 'object' && !Array.isArray(body.tags)
+      ? (body.tags as Record<string, unknown>)
+      : null;
+  if (!ONESIGNAL_SUB_ID_RE.test(subId) || !tags) {
+    res.status(400).json({ ok: false, error: 'بيانات جدولة OneSignal غير صالحة.' });
+    return;
+  }
+  const key = hashEndpoint(`onesignal:${subId}`);
+  const masterEnabled = tags.master_enabled === 'true';
+  if (!masterEnabled) {
+    oneSignalActiveSchedules.delete(key);
+    saveOneSignalSchedules();
+    res.json({ ok: true, active: false });
+    return;
+  }
+  const rawCityId = typeof tags.city_id === 'string' ? tags.city_id.trim() : 'cairo';
+  const cityId = VALID_CITY_IDS.has(rawCityId) ? rawCityId : 'cairo';
+  const toBool = (v: unknown) => v === 'true';
+  const toTime = (v: unknown) => (typeof v === 'string' && HHMM_RE.test(v) ? v : undefined);
+  const toInt = (v: unknown, min: number, max: number) => {
+    const num = Number(v);
+    return Number.isFinite(num) && num >= min && num <= max ? Math.floor(num) : undefined;
+  };
+
+  const entry: ActiveOneSignalSchedule = {
+    cityId,
+    prayerLeadMinutes: toInt(tags.prayer_lead_min, 0, 60) ?? 0,
+    tenMinReminderEnabled: toBool(tags.ten_min_reminder),
+    prayersEnabled: {
+      fajr: toBool(tags.prayers_fajr),
+      dhuhr: toBool(tags.prayers_dhuhr),
+      asr: toBool(tags.prayers_asr),
+      maghrib: toBool(tags.prayers_maghrib),
+      isha: toBool(tags.prayers_isha),
+    },
+    morningAdhkarTime: toBool(tags.morning_adhkar_enabled) ? toTime(tags.morning_adhkar_time) : undefined,
+    eveningAdhkarTime: toBool(tags.evening_adhkar_enabled) ? toTime(tags.evening_adhkar_time) : undefined,
+    wirdTime: toBool(tags.wird_enabled) ? toTime(tags.wird_time) : undefined,
+    qiyamTime: toBool(tags.qiyam_enabled) ? toTime(tags.qiyam_time) : undefined,
+    sadaqahTime: toBool(tags.sadaqah_enabled) ? toTime(tags.sadaqah_time) : undefined,
+    fridayKahfTime: toBool(tags.friday_enabled) ? toTime(tags.friday_kahf_time) : undefined,
+    fridaySalawatTime: toBool(tags.friday_enabled) ? toTime(tags.friday_salawat_time) : undefined,
+    fastingTime: toBool(tags.fasting_enabled) ? toTime(tags.fasting_time) : undefined,
+    salawatInterval: toBool(tags.salawat_enabled) ? toInt(tags.salawat_interval, 5, 240) : undefined,
+    salawatStartHour: toInt(tags.salawat_start_hour, 0, 23) ?? 7,
+    salawatEndHour: toInt(tags.salawat_end_hour, 0, 23) ?? 23,
+    istighfarInterval: toBool(tags.istighfar_enabled) ? toInt(tags.istighfar_interval, 5, 240) : undefined,
+    dhikrInterval: toBool(tags.dhikr_enabled) ? toInt(tags.dhikr_interval, 5, 240) : undefined,
+    dhikrStartHour: toInt(tags.dhikr_start_hour, 0, 23) ?? 7,
+    dhikrEndHour: toInt(tags.dhikr_end_hour, 0, 23) ?? 23,
+    nafahatHours: toBool(tags.nafahat_enabled) ? toInt(tags.nafahat_hours, 1, 24) : undefined,
+    updatedAt: Date.now(),
+  };
+
+  if (oneSignalActiveSchedules.size >= MAX_ONESIGNAL_SCHEDULES && !oneSignalActiveSchedules.has(key)) {
+    const oldestKey = oneSignalActiveSchedules.keys().next().value;
+    if (oldestKey) oneSignalActiveSchedules.delete(oldestKey);
+  }
+  oneSignalActiveSchedules.set(key, entry);
+  saveOneSignalSchedules();
+  res.json({ ok: true, active: true });
+});
+
+// Tag-based OneSignal scheduled dispatcher (runs once per minute safely when REST key is configured)
+const oneSignalFiredKeys = new Set<string>();
+let lastOneSignalTickMinute = '';
+let isOneSignalTickRunning = false;
+
+function pruneOneSignalFiredKeys(keepDatePrefix: string): void {
+  if (oneSignalFiredKeys.size < 2000) return;
+  for (const key of Array.from(oneSignalFiredKeys)) {
+    if (!key.startsWith(keepDatePrefix)) {
+      oneSignalFiredKeys.delete(key);
+    }
+  }
+}
+
+async function checkOneSignalScheduledReminders(): Promise<{
+  skipped: boolean;
+  dispatched: number;
+  reason?: string;
+}> {
+  const cfg = getOneSignalConfig();
+  if (!cfg.configured) {
+    return { skipped: true, dispatched: 0, reason: 'ONESIGNAL_REST_API_KEY unset' };
+  }
+  if (oneSignalActiveSchedules.size === 0) {
+    return { skipped: true, dispatched: 0, reason: 'no_active_schedules' };
+  }
+  if (isOneSignalTickRunning) {
+    return { skipped: true, dispatched: 0, reason: 'overlap' };
+  }
+
+  const nowUtcDate = new Date();
+  const minuteBucket = nowUtcDate.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
+  if (minuteBucket === lastOneSignalTickMinute) {
+    return { skipped: true, dispatched: 0, reason: 'same_minute' };
+  }
+  lastOneSignalTickMinute = minuteBucket;
+  isOneSignalTickRunning = true;
+
+  let dispatched = 0;
+  const tasks: Promise<unknown>[] = [];
+  const queueTagPush = (
+    dedupeKey: string,
+    input: Omit<OneSignalSendInput, 'idempotencyKey'>
+  ) => {
+    if (oneSignalFiredKeys.has(dedupeKey)) return;
+    oneSignalFiredKeys.add(dedupeKey);
+    dispatched += 1;
+    tasks.push(
+      sendOneSignalNotification({
+        ...input,
+        idempotencyKey: `yaqeen-${dedupeKey}`,
+      })
+    );
+  };
+
+  try {
+    const utcDateKey = nowUtcDate.toISOString().slice(0, 10);
+    pruneOneSignalFiredKeys(utcDateKey);
+
+    const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
+    const schedulesByCity = new Map<string, ActiveOneSignalSchedule[]>();
+    for (const s of oneSignalActiveSchedules.values()) {
+      const list = schedulesByCity.get(s.cityId) ?? [];
+      list.push(s);
+      schedulesByCity.set(s.cityId, list);
+    }
+
+    for (const [cityId, citySchedules] of schedulesByCity.entries()) {
+      const city = CITIES.find((c) => c.id === cityId);
+      if (!city) continue;
+      const local = getCityLocalParts(nowUtcDate, city.timezone, city.timezoneOffset);
+      const { year: y, month: m, day: d, hour: hr, minute: mn, dayOfWeek, dateKey, hhmm, offsetHours } = local;
+      const minsNow = hr * 60 + mn;
+      const cityBaseDate = new Date(y, m - 1, d, 12, 0, 0, 0);
+      const times = calculatePrayerTimes(cityBaseDate, city.lat, city.lng, city.method, offsetHours);
+
+      // 1) Exact prayer Adhan & pre-prayer reminders (only for active prayer/lead combos)
+      for (const pk of prayerKeys) {
+        const pDate = times[pk];
+        const pMin = pDate.getHours() * 60 + pDate.getMinutes();
+
+        if (minsNow === pMin && citySchedules.some((s) => s.prayersEnabled[pk] && s.prayerLeadMinutes === 0)) {
+          queueTagPush(`${dateKey}-${city.id}-adhan-${pk}`, {
+            title: `الصلاة الآن · ${PRAYER_LABELS[pk]}`,
+            body: `حان الآن موعد أذان ${PRAYER_LABELS[pk]} في ${city.name}`,
+            kind: 'adhan',
+            androidChannelId: 'adhan_v2',
+            ttlSeconds: 900,
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: `prayers_${pk}`, relation: '=', value: 'true' },
+              { field: 'tag', key: 'prayer_lead_min', relation: '=', value: '0' },
+            ],
+            data: { prayer: pk, cityId: city.id, playAdhan: true, isFajr: pk === 'fajr' },
+          });
+        }
+
+        const tenMinTarget = (pMin - 10 + 1440) % 1440;
+        if (
+          minsNow === tenMinTarget &&
+          citySchedules.some((s) => s.prayersEnabled[pk] && s.tenMinReminderEnabled && s.prayerLeadMinutes !== 10)
+        ) {
+          queueTagPush(`${dateKey}-${city.id}-tenmin-${pk}`, {
+            title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+            body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} في ${city.name}`,
+            kind: 'prayer-reminder',
+            androidChannelId: 'prayer_reminder_v2',
+            ttlSeconds: 600,
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: `prayers_${pk}`, relation: '=', value: 'true' },
+              { field: 'tag', key: 'ten_min_reminder', relation: '=', value: 'true' },
+            ],
+            data: { prayer: pk, cityId: city.id, leadMinutes: 10 },
+          });
+        }
+
+        const activeLeads = new Set(
+          citySchedules.filter((s) => s.prayersEnabled[pk] && s.prayerLeadMinutes > 0).map((s) => s.prayerLeadMinutes)
+        );
+        for (const lead of activeLeads) {
+          const targetMin = (pMin - lead + 1440) % 1440;
+          if (minsNow === targetMin) {
+            queueTagPush(`${dateKey}-${city.id}-pre-${lead}-${pk}`, {
+              title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+              body: `متبقي ${lead} دقائق على أذان ${PRAYER_LABELS[pk]} في ${city.name}`,
+              kind: 'prayer-reminder',
+              androidChannelId: 'prayer_reminder_v2',
+              ttlSeconds: 600,
+              filters: [
+                { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+                { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+                { field: 'tag', key: `prayers_${pk}`, relation: '=', value: 'true' },
+                { field: 'tag', key: 'prayer_lead_min', relation: '=', value: String(lead) },
+              ],
+              data: { prayer: pk, cityId: city.id, leadMinutes: lead },
+            });
+          }
+        }
+      }
+
+      // 2) Morning Adhkar
+      if (citySchedules.some((s) => s.morningAdhkarTime === hhmm)) {
+        queueTagPush(`${dateKey}-${city.id}-morning-${hhmm}`, {
+          title: 'أذكار الصباح',
+          body: 'حصّن يومك الآن بقراءة أذكار الصباح والسكينة.',
+          kind: 'dhikr',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'morning_adhkar_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'morning_adhkar_time', relation: '=', value: hhmm },
+          ],
+        });
+      }
+
+      // 3) Evening Adhkar (only at/after Maghrib)
+      const maghribMin = times.maghrib.getHours() * 60 + times.maghrib.getMinutes();
+      if (minsNow >= maghribMin && citySchedules.some((s) => s.eveningAdhkarTime === hhmm)) {
+        queueTagPush(`${dateKey}-${city.id}-evening-${hhmm}`, {
+          title: 'أذكار المساء',
+          body: 'حان وقت أذكار المساء لحفظك وطمأنينة قلبك.',
+          kind: 'dhikr',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'evening_adhkar_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'evening_adhkar_time', relation: '=', value: hhmm },
+          ],
+        });
+      }
+
+      // 4) Daily Wird, Qiyam, Sadaqah, Friday reminders
+      if (citySchedules.some((s) => s.wirdTime === hhmm)) {
+        queueTagPush(`${dateKey}-${city.id}-wird-${hhmm}`, {
+          title: 'تذكير الورد القرآني',
+          body: 'لا تنسَ وردك اليومي من كتاب الله ولو بصفحة واحدة.',
+          kind: 'nafaha',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'wird_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'wird_time', relation: '=', value: hhmm },
+          ],
+        });
+      }
+
+      if (citySchedules.some((s) => s.qiyamTime === hhmm)) {
+        queueTagPush(`${dateKey}-${city.id}-qiyam-${hhmm}`, {
+          title: 'قيام الليل والوتر',
+          body: 'ركعتان في جوف الليل ودعوة صادقة قبل الفجر.',
+          kind: 'general',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'qiyam_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'qiyam_time', relation: '=', value: hhmm },
+          ],
+        });
+      }
+
+      if (citySchedules.some((s) => s.sadaqahTime === hhmm)) {
+        queueTagPush(`${dateKey}-${city.id}-sadaqah-${hhmm}`, {
+          title: 'تذكير الصدقة اليومية',
+          body: 'تصدّق اليوم ولو بالقليل، فالصدقة تطفئ الخطيئة وتبارك في الرزق.',
+          kind: 'general',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'sadaqah_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'sadaqah_time', relation: '=', value: hhmm },
+          ],
+        });
+      }
+
+      if (dayOfWeek === 5) {
+        if (citySchedules.some((s) => s.fridayKahfTime === hhmm)) {
+          queueTagPush(`${dateKey}-${city.id}-friday-kahf-${hhmm}`, {
+            title: 'يوم الجمعة المبارك',
+            body: 'لا تنسَ قراءة سورة الكهف، نور ما بين الجمعتين.',
+            kind: 'nafaha',
+            androidChannelId: 'dhikr_v2',
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: 'friday_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'friday_kahf_time', relation: '=', value: hhmm },
+            ],
+          });
+        }
+        if (citySchedules.some((s) => s.fridaySalawatTime === hhmm)) {
+          queueTagPush(`${dateKey}-${city.id}-friday-salawat-${hhmm}`, {
+            title: 'الصلاة على النبي ﷺ',
+            body: 'أكثروا من الصلاة على النبي ﷺ في يوم الجمعة وليلتها.',
+            kind: 'salawat',
+            androidChannelId: 'salawat_v2',
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: 'friday_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'friday_salawat_time', relation: '=', value: hhmm },
+            ],
+          });
+        }
+      }
+
+      // 5) Periodic Salawat / Istighfar / Dhikr (honoring active intervals & hours)
+      const activeSalawatIntervals = new Set(
+        citySchedules
+          .filter(
+            (s) =>
+              s.salawatInterval &&
+              hr >= (s.salawatStartHour ?? 7) &&
+              hr <= (s.salawatEndHour ?? 23) &&
+              minsNow % s.salawatInterval === 0
+          )
+          .map((s) => s.salawatInterval as number)
+      );
+      for (const interval of activeSalawatIntervals) {
+        const salPhrase = SALAWAT_PHRASES[Math.floor(minsNow / interval) % SALAWAT_PHRASES.length];
+        queueTagPush(`${dateKey}-${city.id}-salawat-${interval}-${hhmm}`, {
+          title: 'صلِّ على محمد ﷺ',
+          body: salPhrase,
+          kind: 'salawat',
+          androidChannelId: 'salawat_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'salawat_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'salawat_interval', relation: '=', value: String(interval) },
+          ],
+        });
+      }
+
+      if (hr >= 7 && hr <= 23) {
+        const activeIstIntervals = new Set(
+          citySchedules
+            .filter((s) => s.istighfarInterval && minsNow % s.istighfarInterval === 0)
+            .map((s) => s.istighfarInterval as number)
+        );
+        for (const interval of activeIstIntervals) {
+          const istPhrase = ISTIGHFAR_PHRASES[Math.floor(minsNow / interval) % ISTIGHFAR_PHRASES.length];
+          queueTagPush(`${dateKey}-${city.id}-istighfar-${interval}-${hhmm}`, {
+            title: 'ذكر واستغفار وتسبيح',
+            body: istPhrase,
+            kind: 'istighfar',
+            androidChannelId: 'istighfar_v2',
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: 'istighfar_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'istighfar_interval', relation: '=', value: String(interval) },
+            ],
+          });
+        }
+      }
+
+      const activeDhikrIntervals = new Set(
+        citySchedules
+          .filter(
+            (s) =>
+              s.dhikrInterval &&
+              hr >= (s.dhikrStartHour ?? 7) &&
+              hr <= (s.dhikrEndHour ?? 23) &&
+              minsNow % s.dhikrInterval === 0
+          )
+          .map((s) => s.dhikrInterval as number)
+      );
+      for (const interval of activeDhikrIntervals) {
+        queueTagPush(`${dateKey}-${city.id}-dhikr-${interval}-${hhmm}`, {
+          title: 'اذكر الله',
+          body: 'سبحان الله وبحمده، سبحان الله العظيم.',
+          kind: 'dhikr',
+          androidChannelId: 'dhikr_v2',
+          filters: [
+            { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+            { field: 'tag', key: 'dhikr_enabled', relation: '=', value: 'true' },
+            { field: 'tag', key: 'dhikr_interval', relation: '=', value: String(interval) },
+          ],
+        });
+      }
+
+      // 6) Periodic Quranic Nafahat (every N hours at minute 0)
+      if (mn === 0) {
+        const activeNafahatHours = new Set(
+          citySchedules
+            .filter((s) => s.nafahatHours && hr % s.nafahatHours === 0)
+            .map((s) => s.nafahatHours as number)
+        );
+        for (const hours of activeNafahatHours) {
+          const v = QURANIC_NAFAHAT[Math.floor((y * 365 + m * 31 + d + hr) / hours) % QURANIC_NAFAHAT.length];
+          queueTagPush(`${dateKey}-${city.id}-nafaha-${hours}-${hr}`, {
+            title: `نفحات قرآنية · ${v.source}`,
+            body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
+            kind: 'nafaha',
+            androidChannelId: 'dhikr_v2',
+            filters: [
+              { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'city_id', relation: '=', value: city.id },
+              { field: 'tag', key: 'nafahat_enabled', relation: '=', value: 'true' },
+              { field: 'tag', key: 'nafahat_hours', relation: '=', value: String(hours) },
+            ],
+            data: { surah: v.surah, ayah: v.ayah },
+          });
+        }
+      }
+    }
+
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks);
+    }
+    return { skipped: false, dispatched };
+  } finally {
+    isOneSignalTickRunning = false;
+  }
+}
+
+app.post('/api/onesignal/tick', async (req, res) => {
+  const expectedSecret = process.env.PUSH_TICK_SECRET?.trim() || '';
+  if (!expectedSecret) {
+    res.status(503).json({
+      error: 'مفتاح جدولة الإشعارات (PUSH_TICK_SECRET) غير مضبوط على الخادم.',
+    });
+    return;
+  }
+  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const customHeader =
+    typeof req.headers['x-yaqeen-tick-secret'] === 'string'
+      ? req.headers['x-yaqeen-tick-secret'].trim()
+      : '';
+  const provided = bearerToken || customHeader;
+  if (!provided || !timingSafeSecretMatch(provided, expectedSecret)) {
+    res.status(401).json({ error: 'غير مصرح بتشغيل جدولة OneSignal.' });
+    return;
+  }
+  const result = await checkOneSignalScheduledReminders();
+  res.json({ ok: true, ...result });
 });
 
 // Rate-limited private contact form (stores messages privately on server; never exposes owner email/phone)
@@ -1542,8 +2355,10 @@ export class ErrorOverlay extends HTMLElement {}
 
   await loadPushSubscribers();
   void checkServerPushReminders();
+  void checkOneSignalScheduledReminders();
   setInterval(() => {
     void checkServerPushReminders();
+    void checkOneSignalScheduledReminders();
   }, 15_000);
 
   app.listen(PORT, '0.0.0.0', () => {

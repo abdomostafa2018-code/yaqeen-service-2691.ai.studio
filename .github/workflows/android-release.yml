@@ -109,7 +109,18 @@ jobs:
           fi
 
       - name: Build production web bundle (npm run build)
-        run: npm run build
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL || 'https://yaqeen-service-2691.ai.studio' }}
+          ONESIGNAL_APP_ID: ${{ vars.ONESIGNAL_APP_ID || '6f4d8e5a-5d91-41d5-b936-a90d0794d3db' }}
+        run: |
+          set -euo pipefail
+          echo "VITE_API_BASE_URL=${VITE_API_BASE_URL}"
+          echo "ONESIGNAL_APP_ID=${ONESIGNAL_APP_ID}"
+          npm run build
+          grep -rq "${ONESIGNAL_APP_ID}" dist/ || { echo "::error::OneSignal App ID missing from dist build!"; exit 1; }
+          grep -rq "${VITE_API_BASE_URL}" dist/ || { echo "::error::VITE_API_BASE_URL missing from dist build!"; exit 1; }
+          test -f android/app/google-services.json || { echo "::error::Missing android/app/google-services.json!"; exit 1; }
+          echo "Verified: OneSignal App ID, VITE_API_BASE_URL, and android/app/google-services.json are present."
 
       - name: Verify Service Worker parity & syntax (pre-sync)
         run: |
@@ -119,7 +130,12 @@ jobs:
           cmp -s public/sw-notifications.js dist/sw-notifications.js
           node --check public/sw-notifications.js
           node --check dist/sw-notifications.js
-          echo "Verified: public/sw-notifications.js == dist/sw-notifications.js"
+          test -f public/OneSignalSDKWorker.js
+          test -f dist/OneSignalSDKWorker.js
+          cmp -s public/OneSignalSDKWorker.js dist/OneSignalSDKWorker.js
+          node --check public/OneSignalSDKWorker.js
+          node --check dist/OneSignalSDKWorker.js
+          echo "Verified: sw-notifications.js and OneSignalSDKWorker.js match in public/ and dist/"
 
       - name: Run Capacitor Android setup script
         shell: bash
@@ -302,6 +318,9 @@ jobs:
             echo "::error::Missing android/app/src/main/assets/public/sw-notifications.js after cap sync"
             exit 1
           fi
+          cmp -s public/OneSignalSDKWorker.js dist/OneSignalSDKWorker.js
+          cmp -s public/OneSignalSDKWorker.js android/app/src/main/assets/public/OneSignalSDKWorker.js
+          echo "Verified: public == dist == android/app/src/main/assets/public OneSignalSDKWorker.js"
 
       - name: Build Debug APK (quick testing only)
         working-directory: android
@@ -406,7 +425,7 @@ jobs:
           set -euo pipefail
           mkdir -p release-artifacts
           APK_SRC=$(find android/app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n 1 || true)
-          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth -name '*.aab' | head -n 1 || true)
+          AAB_SRC=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name '*.aab' | head -n 1 || true)
           if [ -z "$APK_SRC" ]; then
             echo "::error::Release APK was not produced."
             exit 1
