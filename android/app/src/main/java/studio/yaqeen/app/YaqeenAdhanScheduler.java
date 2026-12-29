@@ -24,7 +24,7 @@ import org.json.JSONObject;
 public final class YaqeenAdhanScheduler {
 
     public static final int ALARM_REQ_BASE = 800001;
-    public static final int MAX_ALARMS = 30;
+    public static final int MAX_ALARMS = 35;
 
     private static final String KEY_SCHEDULE_JSON = "adhan_schedule_json";
     private static final String KEY_AUTO_PLAY = "adhan_auto_play";
@@ -80,6 +80,9 @@ public final class YaqeenAdhanScheduler {
         if (context == null || jsonPayload == null || jsonPayload.trim().isEmpty()) {
             return;
         }
+        if (!YaqeenReminderScheduler.isUserUnlocked(context)) {
+            return;
+        }
         try {
             JSONObject obj = new JSONObject(jsonPayload);
             boolean autoPlay = obj.optBoolean("autoPlay", false);
@@ -87,11 +90,11 @@ public final class YaqeenAdhanScheduler {
             prefs.edit()
                 .putString(KEY_SCHEDULE_JSON, jsonPayload)
                 .putBoolean(KEY_AUTO_PLAY, autoPlay)
-                .apply();
+                .commit();
 
-            cancelAll(context);
             if (!autoPlay) {
-                prefs.edit().putInt(KEY_SCHEDULED_COUNT, 0).putString(KEY_LAST_ERROR, "").apply();
+                cancelAll(context);
+                prefs.edit().putInt(KEY_SCHEDULED_COUNT, 0).putString(KEY_LAST_ERROR, "").commit();
                 return;
             }
             scheduleFromJson(context, obj);
@@ -101,7 +104,7 @@ public final class YaqeenAdhanScheduler {
     }
 
     public static void restoreAll(Context context) {
-        if (context == null) return;
+        if (context == null || !YaqeenReminderScheduler.isUserUnlocked(context)) return;
         try {
             SharedPreferences prefs = context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE);
             boolean autoPlay = prefs.getBoolean(KEY_AUTO_PLAY, false);
@@ -109,15 +112,18 @@ public final class YaqeenAdhanScheduler {
             if (!autoPlay || json == null || json.isEmpty()) {
                 return;
             }
-            cancelAll(context);
             int count = scheduleFromJson(context, new JSONObject(json));
             prefs.edit()
                 .putLong(KEY_LAST_RESTORE_AT, System.currentTimeMillis())
                 .putInt(KEY_SCHEDULED_COUNT, count)
-                .apply();
+                .commit();
         } catch (Throwable err) {
             recordError(context, "restoreAll:" + err.getClass().getSimpleName());
         }
+    }
+
+    public static void ensureNextArmed(Context context) {
+        restoreAll(context);
     }
 
     public static void cancelAll(Context context) {
@@ -125,21 +131,25 @@ public final class YaqeenAdhanScheduler {
         try {
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (am == null) return;
-            int piFlags = PendingIntent.FLAG_NO_CREATE;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                piFlags |= PendingIntent.FLAG_IMMUTABLE;
-            }
-            for (int i = 0; i < MAX_ALARMS; i++) {
-                Intent intent = new Intent(context, YaqeenAdhanReceiver.class);
-                intent.setAction(YaqeenAdhanReceiver.ACTION_FIRE_ADHAN);
-                PendingIntent pi = PendingIntent.getBroadcast(context, ALARM_REQ_BASE + i, intent, piFlags);
-                if (pi != null) {
-                    am.cancel(pi);
-                    pi.cancel();
-                }
-            }
+            cancelRange(context, am, 0, MAX_ALARMS);
         } catch (Throwable err) {
             recordError(context, "cancelAll:" + err.getClass().getSimpleName());
+        }
+    }
+
+    private static void cancelRange(Context context, AlarmManager am, int fromIndex, int toExclusive) {
+        int piFlags = PendingIntent.FLAG_NO_CREATE;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            piFlags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        for (int i = fromIndex; i < toExclusive; i++) {
+            Intent intent = new Intent(context, YaqeenAdhanReceiver.class);
+            intent.setAction(YaqeenAdhanReceiver.ACTION_FIRE_ADHAN);
+            PendingIntent pi = PendingIntent.getBroadcast(context, ALARM_REQ_BASE + i, intent, piFlags);
+            if (pi != null) {
+                am.cancel(pi);
+                pi.cancel();
+            }
         }
     }
 
@@ -231,11 +241,14 @@ public final class YaqeenAdhanScheduler {
             }
         }
 
+        // Safe Replace: cancel ONLY stale slots after updating 0..scheduled-1
+        cancelRange(context, am, scheduled, MAX_ALARMS);
+
         context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putInt(KEY_SCHEDULED_COUNT, scheduled)
             .putString(KEY_LAST_ERROR, "")
-            .apply();
+            .commit();
         return scheduled;
     }
 

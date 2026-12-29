@@ -41,7 +41,9 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
             || Intent.ACTION_DATE_CHANGED.equals(action)
             || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
-            YaqeenAdhanScheduler.restoreAll(context);
+            if (YaqeenReminderScheduler.isUserUnlocked(context)) {
+                YaqeenAdhanScheduler.restoreAll(context);
+            }
             return;
         }
 
@@ -109,6 +111,11 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
                 // ignore
             }
         } finally {
+            try {
+                YaqeenAdhanScheduler.ensureNextArmed(context);
+            } catch (Throwable ignored) {
+                // ignore
+            }
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();

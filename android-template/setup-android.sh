@@ -302,6 +302,28 @@ if (!xml.includes('android:name=".YaqeenAdhanReceiver"')) {
   xml = xml.replace('</application>', `${adhanReceiverBlock}\n    </application>`);
 }
 
+if (!xml.includes('android:name=".NotificationReceiver"')) {
+  const notifReceiverBlock = `        <receiver
+            android:name=".NotificationReceiver"
+            android:directBootAware="true"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="studio.yaqeen.app.ACTION_FIRE_REMINDER" />
+                <action android:name="studio.yaqeen.app.ACTION_FIRE_TEST_60S" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>`;
+  xml = xml.replace('</application>', `${notifReceiverBlock}\n    </application>`);
+}
+
 if (!xml.includes('android:name=".YaqeenAdhanService"')) {
   const adhanServiceBlock = `        <service
             android:name=".YaqeenAdhanService"
@@ -312,7 +334,7 @@ if (!xml.includes('android:name=".YaqeenAdhanService"')) {
 }
 
 fs.writeFileSync(manifestPath, xml, 'utf8');
-console.log('      Merged native permissions, metadata, YaqeenChannelReceiver, YaqeenAdhanReceiver, and YaqeenAdhanService into AndroidManifest.xml');
+console.log('      Merged native permissions, metadata, YaqeenChannelReceiver, YaqeenAdhanReceiver, NotificationReceiver, and YaqeenAdhanService into AndroidManifest.xml');
 EOF
 fi
 

@@ -1444,7 +1444,8 @@ export default function App() {
           const report = await scheduleAndroidPrayerNotificationsWithReport(
             notifSettings,
             selectedCity,
-            methodId
+            methodId,
+            { hijriOffset }
           ).catch((err) => ({
             total: 0,
             counts: { adhan: 0, prayer_reminder: 0, salawat: 0, istighfar: 0, dhikr: 0, daily: 0 },
@@ -1812,7 +1813,7 @@ export default function App() {
         const granted = Boolean(osInit.permissionGranted) || perms.local === 'granted';
         if (granted) {
           setNotifPermission('granted');
-          await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId).catch(() => undefined);
+          await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId, { hijriOffset }).catch(() => undefined);
           await syncOneSignalUserTags(notifSettings, selectedCity, methodId);
           const exactState = isAndroidNative()
             ? await checkExactAlarmPermission().catch(() => 'unknown' as const)
@@ -1973,7 +1974,7 @@ export default function App() {
             setNotifPermission('granted');
             setPushActive(true);
             await ensureYaqeenAndroidChannels().catch(() => undefined);
-            await scheduleAndroidPrayerNotifications(nextSettings, selectedCity, methodId).catch(() => undefined);
+            await scheduleAndroidPrayerNotifications(nextSettings, selectedCity, methodId, { hijriOffset }).catch(() => undefined);
             await syncOneSignalUserTags(nextSettings, selectedCity, methodId);
           } else if (nativePerms?.local === 'denied') {
             setNotifPermission('denied');
@@ -4721,7 +4722,7 @@ export default function App() {
               notifSettings,
               selectedCity,
               methodId,
-              { requestPermissionIfNeeded: true }
+              { requestPermissionIfNeeded: true, hijriOffset }
             );
           } catch {
             return 0;

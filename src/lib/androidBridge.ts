@@ -31,9 +31,11 @@ import {
   ISTIGHFAR_AUDIO_URLS,
   ISTIGHFAR_PHRASES,
   POST_ADHAN_DUA_AUDIO_URL,
+  QURANIC_NAFAHAT,
   SALAWAT_AUDIO_URLS,
   SALAWAT_PHRASES,
 } from '../data/adhanVoices';
+import { isFastingDayTomorrow } from '../utils/hijriCalendar';
 import { preloadOfflineAudioPack } from '../utils/audioSpeech';
 
 export const ANDROID_CHANNELS = {
@@ -1021,7 +1023,7 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
   settings: NotificationSettings,
   city: CityInfo,
   methodId: CalculationMethodId,
-  options?: { requestPermissionIfNeeded?: boolean }
+  options?: { requestPermissionIfNeeded?: boolean; hijriOffset?: number }
 ): Promise<ScheduleBreakdown> {
   const missingRawSounds = getMissingRawSounds();
   const counts = emptyScheduleCounts();
@@ -1426,6 +1428,41 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
             '/?kind=salawat'
           );
         }
+        if (settings.fastingEnabled) {
+          const checkLocalDate = new Date(lp.year, lp.month - 1, lp.day, 12, 0, 0, 0);
+          const fastLabel = isFastingDayTomorrow(checkLocalDate, options?.hijriOffset ?? 0);
+          if (fastLabel) {
+            const [fh, fm] = parseHHMM(settings.fastingReminderTime, 20, 30);
+            queueDaily(
+              'fasting',
+              dayMidnightUtcMs + (fh * 60 + fm) * 60_000,
+              'تذكير بصيام غداً',
+              `غداً بمشيئة الله: ${fastLabel}. لا تنسَ النية والسحور.`,
+              'general',
+              '/?route=calendar'
+            );
+          }
+        }
+      }
+      if (settings.nafahatEnabled && Number.isFinite(settings.nafahatIntervalHours) && settings.nafahatIntervalHours > 0) {
+        const nafIntervalMs = Math.max(1, Math.floor(settings.nafahatIntervalHours)) * 3_600_000;
+        let nafAdded = 0;
+        for (let step = 1; step <= 40 && nafAdded < 14; step += 1) {
+          const fireMs = nowMs + step * nafIntervalMs;
+          const localAt = getCityLocalParts(new Date(fireMs), tz, city.timezoneOffset);
+          if (localAt.hour < 7 || localAt.hour > 23) continue;
+          if (overlapsAdhan(fireMs)) continue;
+          const v = QURANIC_NAFAHAT[(Math.floor(fireMs / nafIntervalMs) + step) % QURANIC_NAFAHAT.length];
+          dailyReminderCandidates.push({
+            fireAtMs: fireMs,
+            nid: `local-nafaha-${localAt.dateKey}-${localAt.hour}-${localAt.minute}`,
+            title: `نفحات قرآنية · ${v.source}`,
+            body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
+            kind: 'nafaha',
+            url: '/?kind=nafaha',
+          });
+          nafAdded += 1;
+        }
       }
       dailyReminderCandidates.sort((a, b) => a.fireAtMs - b.fireAtMs);
     }
@@ -1488,12 +1525,14 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
       }
     }
 
-    // 3c) Recurring Istighfar (channel: 'istighfar')
+    // 3c) Recurring Istighfar (channel: 'istighfar') — stagger +2m when interval matches Salawat so two alarms never collide on the same ms
     if (istighfarEnabled) {
       const intervalMin = Math.max(10, Math.floor(settings.istighfarIntervalMinutes));
+      const salawatIntervalMin = salawatEnabled ? Math.max(10, Math.floor(settings.salawatIntervalMinutes)) : 0;
+      const istighfarPhaseShiftMs = salawatEnabled && salawatIntervalMin === intervalMin ? 2 * 60_000 : 0;
       let added = 0;
       for (let step = 1; step <= 260 && added < maxIstighfar && selected.length < maxTotal; step += 1) {
-        const fireMs = nowMs + step * intervalMin * 60_000;
+        const fireMs = nowMs + istighfarPhaseShiftMs + step * intervalMin * 60_000;
         const localAt = getCityLocalParts(new Date(fireMs), tz, city.timezoneOffset);
         if (localAt.hour < 7 || localAt.hour > 23) continue;
         if (overlapsAdhan(fireMs)) continue;
@@ -1569,7 +1608,13 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
     }
 
     if (dailyReminderCandidates.length > 0 && isAndroid) {
-      for (const rem of dailyReminderCandidates.slice(0, Math.min(28, Math.max(0, maxTotal - selected.length)))) {
+      const hasNativeReminderBridge = typeof (window as unknown as {
+        YaqeenNative?: { syncReminderSchedule?: (jsonPayload: string) => string };
+      }).YaqeenNative?.syncReminderSchedule === 'function';
+      const dailyCap = hasNativeReminderBridge
+        ? 60
+        : Math.min(28, Math.max(0, maxTotal - selected.length));
+      for (const rem of dailyReminderCandidates.slice(0, dailyCap)) {
         selected.push({
           id: allocateTypedId('daily', rem.nid),
           title: rem.title,
@@ -1623,20 +1668,21 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
       : undefined;
 
     if (isAndroid && typeof nativeBridge?.syncReminderSchedule === 'function') {
+      const allReminderItems = selected
+        .filter((n) => n.extra?.kind !== 'adhan')
+        .map((n) => ({
+          id: n.id,
+          atMs: n.schedule?.at ? new Date(n.schedule.at).getTime() : 0,
+          title: n.title || 'يقين',
+          body: n.body || '',
+          channelId: n.channelId || ANDROID_CHANNEL_IDS.DHIKR,
+          kind: typeof n.extra?.kind === 'string' ? n.extra.kind : 'dhikr',
+          alarmKey: typeof n.extra?.nid === 'string' ? n.extra.nid : `rem-${n.id}`,
+        }))
+        .filter((a) => a.atMs > nowMs + 5000)
+        .sort((a, b) => a.atMs - b.atMs);
       const reminderPayload = {
-        alarms: cappedSelected
-          .filter((n) => n.extra?.kind !== 'adhan')
-          .map((n) => ({
-            id: n.id,
-            atMs: n.schedule?.at ? new Date(n.schedule.at).getTime() : 0,
-            title: n.title || 'يقين',
-            body: n.body || '',
-            channelId: n.channelId || ANDROID_CHANNEL_IDS.DHIKR,
-            kind: typeof n.extra?.kind === 'string' ? n.extra.kind : 'dhikr',
-            alarmKey: typeof n.extra?.nid === 'string' ? n.extra.nid : `rem-${n.id}`,
-          }))
-          .filter((a) => a.atMs > nowMs + 5000)
-          .sort((a, b) => a.atMs - b.atMs),
+        alarms: allReminderItems.slice(0, 260),
       };
 
       try {
@@ -1749,7 +1795,7 @@ export async function scheduleAndroidPrayerNotifications(
   settings: NotificationSettings,
   city: CityInfo,
   methodId: CalculationMethodId,
-  options?: { requestPermissionIfNeeded?: boolean }
+  options?: { requestPermissionIfNeeded?: boolean; hijriOffset?: number }
 ): Promise<number> {
   const report = await scheduleAndroidPrayerNotificationsWithReport(settings, city, methodId, options);
   return report.total;

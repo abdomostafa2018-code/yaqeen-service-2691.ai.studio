@@ -14,10 +14,12 @@ import android.os.PowerManager;
 
 /**
  * Native AlarmManager BroadcastReceiver for Yaqeen reminders (dhikr, salawat,
- * istighfar, pre-prayer reminders, daily adhkar/wird, and the 1-minute test alarm).
+ * istighfar, nafahat, pre-prayer reminders, daily adhkar/wird, qiyam, sadaqah,
+ * Friday, fasting, and the 1-minute test alarm).
  *
  * Completely independent of WebView / JavaScript timers so notifications arrive
  * even when the app is closed, swiped away from Recents, or the device is in Doze.
+ * Immediately chains the next unfired alarm on every execution.
  */
 public class NotificationReceiver extends BroadcastReceiver {
 
@@ -56,49 +58,68 @@ public class NotificationReceiver extends BroadcastReceiver {
             || Intent.ACTION_TIMEZONE_CHANGED.equals(action)
             || Intent.ACTION_DATE_CHANGED.equals(action)
             || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
-            YaqeenReminderScheduler.restoreAll(context);
+            if (YaqeenReminderScheduler.isUserUnlocked(context)) {
+                YaqeenReminderScheduler.restoreAll(context);
+            }
             return;
         }
 
-        if (!ACTION_FIRE_REMINDER.equals(action) && !ACTION_FIRE_TEST_60S.equals(action)) {
+        boolean isRealReminder = ACTION_FIRE_REMINDER.equals(action);
+        boolean isTest60s = ACTION_FIRE_TEST_60S.equals(action);
+        if (!isRealReminder && !isTest60s) {
             return;
         }
 
+        int notifId = intent.getIntExtra(EXTRA_NOTIF_ID, (int) (System.currentTimeMillis() & 0x7FFFFF));
         PowerManager.WakeLock wakeLock = null;
         try {
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yaqeen:notification_receiver");
+                // Unique WakeLock tag per notifId prevents concurrent alarms from releasing each other's lock
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yaqeen:notif_" + notifId);
                 wakeLock.setReferenceCounted(false);
-                wakeLock.acquire(5000L);
+                wakeLock.acquire(8000L);
             }
         } catch (Throwable ignored) {
             wakeLock = null;
         }
 
         try {
-            int notifId = intent.getIntExtra(EXTRA_NOTIF_ID, (int) (System.currentTimeMillis() & 0x7FFFFF));
             String title = safe(intent.getStringExtra(EXTRA_TITLE), "يقين");
             String body = safe(intent.getStringExtra(EXTRA_BODY), "اذكر الله — سبحان الله وبحمده، سبحان الله العظيم");
             String channelId = resolveSafeChannelId(intent.getStringExtra(EXTRA_CHANNEL_ID));
             String kind = safe(intent.getStringExtra(EXTRA_KIND), "dhikr");
+            String alarmKey = safe(intent.getStringExtra(EXTRA_ALARM_KEY), "");
 
-            showNotification(context, notifId, title, body, channelId, kind);
-
-            try {
-                SharedPreferences prefs = context.getSharedPreferences(
-                    YaqeenAdhanService.PREFS_NAME,
-                    Context.MODE_PRIVATE
-                );
-                prefs.edit()
-                    .putLong(PREF_LAST_DELIVERED_AT, System.currentTimeMillis())
-                    .putString(PREF_LAST_DELIVERED_LABEL, title.length() > 80 ? title.substring(0, 80) : title)
-                    .putString(PREF_LAST_DELIVERED_CHANNEL, channelId)
-                    .apply();
-            } catch (Throwable ignored) {
-                // ignore
+            // Deduplicate overlapping bulk + chain reminders; always show explicit 60s test
+            boolean shouldShow = !isRealReminder || YaqeenReminderScheduler.markFiredAndShouldShow(context, alarmKey);
+            if (shouldShow) {
+                boolean posted = showNotification(context, notifId, title, body, channelId, kind);
+                if (posted && YaqeenReminderScheduler.isUserUnlocked(context)) {
+                    try {
+                        SharedPreferences prefs = context.getSharedPreferences(
+                            YaqeenAdhanService.PREFS_NAME,
+                            Context.MODE_PRIVATE
+                        );
+                        prefs.edit()
+                            .putLong(PREF_LAST_DELIVERED_AT, System.currentTimeMillis())
+                            .putString(PREF_LAST_DELIVERED_LABEL, title.length() > 80 ? title.substring(0, 80) : title)
+                            .putString(PREF_LAST_DELIVERED_CHANNEL, channelId)
+                            .apply();
+                    } catch (Throwable ignored) {
+                        // ignore
+                    }
+                }
             }
         } finally {
+            // Self-healing chain: ALWAYS arm the next unfired future reminder before releasing WakeLock
+            if (isRealReminder) {
+                try {
+                    YaqeenReminderScheduler.armNextChainAlarm(context);
+                } catch (Throwable ignored) {
+                    // never crash receiver
+                }
+            }
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();
@@ -109,7 +130,7 @@ public class NotificationReceiver extends BroadcastReceiver {
         }
     }
 
-    public static void showNotification(
+    public static boolean showNotification(
         Context context,
         int notifId,
         String title,
@@ -121,7 +142,10 @@ public class NotificationReceiver extends BroadcastReceiver {
             YaqeenNotificationChannels.ensureAll(context);
             NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return;
+            if (manager == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+                return false;
+            }
 
             int iconRes = context.getResources().getIdentifier("ic_stat_yaqeen", "drawable", context.getPackageName());
             if (iconRes == 0) {
@@ -172,8 +196,10 @@ public class NotificationReceiver extends BroadcastReceiver {
             }
 
             manager.notify(notifId, builder.build());
+            return true;
         } catch (Throwable ignored) {
             // Never crash BroadcastReceiver
+            return false;
         }
     }
 
