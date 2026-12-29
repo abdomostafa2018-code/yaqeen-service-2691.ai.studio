@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.PowerManager;
+import android.util.Log;
 
 /**
  * Native AlarmManager BroadcastReceiver for Yaqeen reminders (dhikr, salawat,
@@ -23,6 +24,7 @@ import android.os.PowerManager;
  */
 public class NotificationReceiver extends BroadcastReceiver {
 
+    private static final String TAG = "YaqeenNotif";
     public static final String ACTION_FIRE_REMINDER = "studio.yaqeen.app.ACTION_FIRE_REMINDER";
     public static final String ACTION_FIRE_TEST_60S = "studio.yaqeen.app.ACTION_FIRE_TEST_60S";
 
@@ -46,12 +48,13 @@ public class NotificationReceiver extends BroadcastReceiver {
         // Always guarantee all v2 + legacy channels exist BEFORE posting or restoring
         try {
             YaqeenNotificationChannels.ensureAll(context);
-        } catch (Throwable ignored) {
-            // keep going
+        } catch (Throwable err) {
+            Log.w(TAG, "ensureAll in NotificationReceiver failed: " + err.getClass().getSimpleName(), err);
         }
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
             || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+            || "android.intent.action.USER_UNLOCKED".equals(action)
             || "android.intent.action.QUICKBOOT_POWERON".equals(action)
             || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
             || Intent.ACTION_TIME_CHANGED.equals(action)
@@ -60,6 +63,8 @@ public class NotificationReceiver extends BroadcastReceiver {
             || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
             if (YaqeenReminderScheduler.isUserUnlocked(context)) {
                 YaqeenReminderScheduler.restoreAll(context);
+            } else {
+                Log.w(TAG, "Skipping reminder restore while user storage is locked (" + action + ")");
             }
             return;
         }
@@ -80,7 +85,8 @@ public class NotificationReceiver extends BroadcastReceiver {
                 wakeLock.setReferenceCounted(false);
                 wakeLock.acquire(8000L);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w(TAG, "WakeLock acquire failed for notifId=" + notifId + ": " + err.getClass().getSimpleName());
             wakeLock = null;
         }
 
@@ -116,16 +122,16 @@ public class NotificationReceiver extends BroadcastReceiver {
             if (isRealReminder) {
                 try {
                     YaqeenReminderScheduler.armNextChainAlarm(context);
-                } catch (Throwable ignored) {
-                    // never crash receiver
+                } catch (Throwable err) {
+                    Log.e(TAG, "armNextChainAlarm failed in NotificationReceiver", err);
                 }
             }
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();
                 }
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.w(TAG, "WakeLock release failed for notifId=" + notifId + ": " + err.getClass().getSimpleName());
             }
         }
     }
@@ -142,8 +148,12 @@ public class NotificationReceiver extends BroadcastReceiver {
             YaqeenNotificationChannels.ensureAll(context);
             NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return false;
+            if (manager == null) {
+                Log.w(TAG, "NotificationManager unavailable; cannot post notifId=" + notifId);
+                return false;
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+                Log.w(TAG, "Notifications disabled by system/user; skipping notifId=" + notifId);
                 return false;
             }
 
@@ -197,8 +207,9 @@ public class NotificationReceiver extends BroadcastReceiver {
 
             manager.notify(notifId, builder.build());
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
             // Never crash BroadcastReceiver
+            Log.e(TAG, "showNotification failed for notifId=" + notifId, err);
             return false;
         }
     }

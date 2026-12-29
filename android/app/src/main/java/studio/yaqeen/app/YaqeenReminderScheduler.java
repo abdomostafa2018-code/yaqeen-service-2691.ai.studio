@@ -1,12 +1,14 @@
 package studio.yaqeen.app;
 
 import android.app.AlarmManager;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.UserManager;
+import android.util.Log;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -34,6 +36,7 @@ import org.json.JSONObject;
  */
 public final class YaqeenReminderScheduler {
 
+    private static final String TAG = "YaqeenNotif";
     public static final int REMINDER_REQ_BASE = 810000;
     public static final int MAX_REMINDERS = 260;
     public static final int CHAIN_NEXT_REQ_CODE = 819001;
@@ -460,6 +463,7 @@ public final class YaqeenReminderScheduler {
                 scheduled++;
             } catch (Throwable err) {
                 lastErr = "schedule:" + err.getClass().getSimpleName();
+                Log.w(TAG, "Failed scheduling reminder slot=" + scheduled + " key=" + alarmKey, err);
             }
         }
 
@@ -493,8 +497,17 @@ public final class YaqeenReminderScheduler {
         JSONObject out = new JSONObject();
         try {
             YaqeenNotificationChannels.ensureAll(context);
+            NotificationManager nm =
+                (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !nm.areNotificationsEnabled()) {
+                Log.w(TAG, "scheduleTestAlarm60s blocked: system notifications disabled");
+                out.put("ok", false);
+                out.put("error", "notifications-disabled");
+                return out.toString();
+            }
             AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
             if (am == null) {
+                Log.e(TAG, "scheduleTestAlarm60s failed: AlarmManager is null");
                 out.put("ok", false);
                 out.put("error", "alarm-manager-null");
                 return out.toString();
@@ -539,6 +552,13 @@ public final class YaqeenReminderScheduler {
                 TEST_60S_REQ_CODE + 1
             );
 
+            Log.i(
+                TAG,
+                "Scheduled 60s test alarm: triggerAtMs=" + triggerAtMs
+                    + " method=" + method
+                    + " canExact=" + canExact
+                    + " channel=" + safeChannel
+            );
             out.put("ok", true);
             out.put("triggerAtMs", triggerAtMs);
             out.put("canExact", canExact);
@@ -546,6 +566,7 @@ public final class YaqeenReminderScheduler {
             out.put("method", method);
             return out.toString();
         } catch (Throwable err) {
+            Log.e(TAG, "scheduleTestAlarm60s failed", err);
             try {
                 out.put("ok", false);
                 out.put("error", err.getClass().getSimpleName() + ": " + (err.getMessage() == null ? "" : err.getMessage()));
@@ -578,8 +599,9 @@ public final class YaqeenReminderScheduler {
                 PendingIntent showPi = PendingIntent.getActivity(context, showReqCode, showIntent, piFlags);
                 am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAtMs, showPi), pi);
                 return "setAlarmClock";
-            } catch (Throwable ignored) {
+            } catch (Throwable err) {
                 // fall through to setExactAndAllowWhileIdle
+                Log.w(TAG, "setAlarmClock failed for showReqCode=" + showReqCode + ", falling back", err);
             }
         }
         if (canExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -799,12 +821,15 @@ public final class YaqeenReminderScheduler {
     }
 
     private static void recordError(Context context, String msg) {
+        Log.e(TAG, "YaqeenReminderScheduler: " + msg);
         if (context == null || !isUserUnlocked(context)) return;
         try {
             context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_ERROR, msg.length() > 120 ? msg.substring(0, 120) : msg)
                 .apply();
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            Log.w(TAG, "Failed persisting reminder error: " + err.getClass().getSimpleName());
+        }
     }
 }

@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -23,6 +24,7 @@ import org.json.JSONObject;
  */
 public final class YaqeenAdhanScheduler {
 
+    private static final String TAG = "YaqeenNotif";
     public static final int ALARM_REQ_BASE = 800001;
     public static final int MAX_ALARMS = 35;
 
@@ -220,7 +222,8 @@ public final class YaqeenAdhanScheduler {
                         AlarmManager.AlarmClockInfo info = new AlarmManager.AlarmClockInfo(triggerAtMs, showPi);
                         am.setAlarmClock(info, pi);
                         scheduledWithAlarmClock = true;
-                    } catch (Throwable ignored) {
+                    } catch (Throwable err) {
+                        Log.w(TAG, "setAlarmClock failed for adhan slot=" + scheduled + ", falling back", err);
                         scheduledWithAlarmClock = false;
                     }
                 }
@@ -378,13 +381,14 @@ public final class YaqeenAdhanScheduler {
     }
 
     private static void recordError(Context context, String msg) {
+        Log.e(TAG, "YaqeenAdhanScheduler: " + msg);
         try {
             context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_ERROR, msg.length() > 120 ? msg.substring(0, 120) : msg)
                 .apply();
-        } catch (Throwable ignored) {
-            // ignore
+        } catch (Throwable err) {
+            Log.w(TAG, "Failed persisting adhan error: " + err.getClass().getSimpleName());
         }
     }
 }

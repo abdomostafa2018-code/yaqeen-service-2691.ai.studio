@@ -10,6 +10,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
 import android.os.PowerManager;
+import android.util.Log;
 
 /**
  * Fires native Automatic Adhan playback via YaqeenAdhanService when AlarmManager
@@ -18,6 +19,7 @@ import android.os.PowerManager;
  */
 public class YaqeenAdhanReceiver extends BroadcastReceiver {
 
+    private static final String TAG = "YaqeenNotif";
     public static final String ACTION_FIRE_ADHAN = "studio.yaqeen.app.ACTION_FIRE_ADHAN";
     private static final int FALLBACK_NOTIFICATION_ID = 708002;
 
@@ -29,12 +31,13 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
 
         try {
             YaqeenNotificationChannels.ensureAll(context);
-        } catch (Throwable ignored) {
-            // keep going
+        } catch (Throwable err) {
+            Log.w(TAG, "ensureAll in YaqeenAdhanReceiver failed: " + err.getClass().getSimpleName(), err);
         }
 
         if (Intent.ACTION_BOOT_COMPLETED.equals(action)
             || Intent.ACTION_LOCKED_BOOT_COMPLETED.equals(action)
+            || "android.intent.action.USER_UNLOCKED".equals(action)
             || "android.intent.action.QUICKBOOT_POWERON".equals(action)
             || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
             || Intent.ACTION_TIME_CHANGED.equals(action)
@@ -43,6 +46,8 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
             if (YaqeenReminderScheduler.isUserUnlocked(context)) {
                 YaqeenAdhanScheduler.restoreAll(context);
+            } else {
+                Log.w(TAG, "Skipping adhan restore while user storage is locked (" + action + ")");
             }
             return;
         }
@@ -64,7 +69,8 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
                 wakeLock.setReferenceCounted(false);
                 wakeLock.acquire(10_000L);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w(TAG, "Adhan receiver WakeLock failed: " + err.getClass().getSimpleName());
             wakeLock = null;
         }
 
@@ -97,6 +103,7 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
                 context.startService(serviceIntent);
             }
         } catch (Throwable err) {
+            Log.e(TAG, "Failed starting YaqeenAdhanService; posting fallback notification", err);
             postFallbackNotification(context, label, "اضغط لفتح مشغل الأذان والدعاء الآن.");
             try {
                 context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
@@ -113,15 +120,15 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
         } finally {
             try {
                 YaqeenAdhanScheduler.ensureNextArmed(context);
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.e(TAG, "ensureNextArmed failed in YaqeenAdhanReceiver", err);
             }
             try {
                 if (wakeLock != null && wakeLock.isHeld()) {
                     wakeLock.release();
                 }
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.w(TAG, "Adhan receiver WakeLock release failed: " + err.getClass().getSimpleName());
             }
         }
     }
@@ -131,7 +138,14 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             YaqeenNotificationChannels.ensureAll(context);
             NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return;
+            if (manager == null) {
+                Log.w(TAG, "NotificationManager unavailable for adhan fallback");
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
+                Log.w(TAG, "Notifications disabled; skipping adhan fallback notification");
+                return;
+            }
 
             int iconRes = context.getResources().getIdentifier("ic_stat_yaqeen", "drawable", context.getPackageName());
             if (iconRes == 0) {
@@ -172,8 +186,9 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             }
 
             manager.notify(FALLBACK_NOTIFICATION_ID, builder.build());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
             // never crash broadcast receiver
+            Log.e(TAG, "postFallbackNotification failed", err);
         }
     }
 }

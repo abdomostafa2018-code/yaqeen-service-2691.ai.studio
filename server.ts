@@ -1696,7 +1696,6 @@ async function checkOneSignalScheduledReminders(): Promise<{
   ) => {
     if (oneSignalFiredKeys.has(dedupeKey)) return;
     oneSignalFiredKeys.set(dedupeKey, nowUtcMs);
-    dispatched += 1;
     // Always exclude native Android devices from server-scheduled tag pushes to prevent duplicating AlarmManager.
     const webOnlyFilters: OneSignalFilterEntry[] = [
       ...(input.filters ?? []),
@@ -1710,6 +1709,7 @@ async function checkOneSignalScheduledReminders(): Promise<{
             return;
           }
         }
+        dispatched += 1;
         const res = await sendOneSignalNotification({
           ...input,
           filters: webOnlyFilters,

@@ -1980,10 +1980,14 @@ export async function scheduleOneMinuteTestNotification(
             channelId: parsed.channelId || channelId,
           };
         }
+        const errorText =
+          parsed.error === 'notifications-disabled'
+            ? 'إشعارات التطبيق معطّلة من إعدادات نظام أندرويد (POST_NOTIFICATIONS).'
+            : parsed.error || 'تعذّر جدولة اختبار AlarmManager.';
         return {
           ok: false,
           channelId,
-          error: parsed.error || 'تعذّر جدولة اختبار AlarmManager.',
+          error: errorText,
         };
       }
     }

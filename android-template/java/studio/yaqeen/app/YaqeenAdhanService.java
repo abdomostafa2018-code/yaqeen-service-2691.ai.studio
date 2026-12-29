@@ -16,6 +16,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.util.Log;
 import java.io.File;
 
 /**
@@ -25,6 +26,7 @@ import java.io.File;
  */
 public class YaqeenAdhanService extends Service {
 
+    private static final String TAG = "YaqeenNotif";
     public static final String ACTION_PLAY = "studio.yaqeen.app.ACTION_PLAY_ADHAN";
     public static final String ACTION_STOP = "studio.yaqeen.app.ACTION_STOP_ADHAN";
 
@@ -442,14 +444,19 @@ public class YaqeenAdhanService extends Service {
     }
 
     private void recordResult(String result) {
+        if (result != null && result.startsWith("failed")) {
+            Log.e(TAG, "YaqeenAdhanService: " + result);
+        } else {
+            Log.i(TAG, "YaqeenAdhanService: " + result);
+        }
         try {
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 .edit()
                 .putString(KEY_LAST_ADHAN_RESULT, result.length() > 120 ? result.substring(0, 120) : result)
                 .putLong(KEY_LAST_ADHAN_AT, System.currentTimeMillis())
                 .apply();
-        } catch (Throwable ignored) {
-            // ignore
+        } catch (Throwable err) {
+            Log.w(TAG, "Failed persisting adhan service result: " + err.getClass().getSimpleName());
         }
     }
 

@@ -3,6 +3,7 @@ package studio.yaqeen.app;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
 /**
  * Ensures yaqeen_reminders_v1 and companion notification channels exist right after
@@ -14,8 +15,9 @@ public class YaqeenChannelReceiver extends BroadcastReceiver {
     public void onReceive(Context context, Intent intent) {
         try {
             YaqeenNotificationChannels.ensureAll(context);
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
             // Never crash during boot or package replacement broadcasts
+            Log.w("YaqeenNotif", "YaqeenChannelReceiver ensureAll failed", err);
         }
     }
 }

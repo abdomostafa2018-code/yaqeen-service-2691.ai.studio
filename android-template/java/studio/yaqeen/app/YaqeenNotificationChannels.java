@@ -10,6 +10,7 @@ import android.media.AudioAttributes;
 import android.media.RingtoneManager;
 import android.net.Uri;
 import android.os.Build;
+import android.util.Log;
 
 /**
  * Ensures Yaqeen notification channels exist natively on Android 8+ (API 26+)
@@ -29,6 +30,7 @@ import android.os.Build;
  */
 public final class YaqeenNotificationChannels {
 
+    private static final String TAG = "YaqeenNotif";
     public static final String CHANNEL_ADHAN = "adhan_v2";
     public static final String CHANNEL_PRAYER_REMINDER = "prayer_reminder_v2";
     public static final String CHANNEL_SALAWAT = "salawat_v2";
@@ -104,8 +106,9 @@ public final class YaqeenNotificationChannels {
                 ch.setSound(null, null);
             }
             manager.createNotificationChannel(ch);
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
             // Keep creating remaining channels even if a custom ROM rejects one option
+            Log.w(TAG, "Failed creating channel " + channelId, err);
         }
     }
 
@@ -207,8 +210,8 @@ public final class YaqeenNotificationChannels {
                     reminders.setSound(defaultSound, notifAttrs);
                 }
                 manager.createNotificationChannel(reminders);
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.w(TAG, "Failed creating channel " + CHANNEL_REMINDERS, err);
             }
 
             try {
@@ -225,8 +228,8 @@ public final class YaqeenNotificationChannels {
                 speech.setSound(null, null);
                 speech.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 manager.createNotificationChannel(speech);
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.w(TAG, "Failed creating channel " + CHANNEL_SILENT_SPEECH, err);
             }
 
             try {
@@ -241,11 +244,12 @@ public final class YaqeenNotificationChannels {
                 media.setShowBadge(false);
                 media.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
                 manager.createNotificationChannel(media);
-            } catch (Throwable ignored) {
-                // ignore
+            } catch (Throwable err) {
+                Log.w(TAG, "Failed creating channel " + CHANNEL_MEDIA_PLAYBACK, err);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
             // Never crash app startup or broadcast receivers
+            Log.e(TAG, "YaqeenNotificationChannels.ensureAll failed", err);
         }
     }
 }

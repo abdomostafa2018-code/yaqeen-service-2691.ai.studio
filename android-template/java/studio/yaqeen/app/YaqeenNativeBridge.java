@@ -22,6 +22,7 @@ import android.content.ContentValues;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStream;
@@ -340,7 +341,8 @@ public class YaqeenNativeBridge {
         try {
             YaqeenAdhanScheduler.saveAndSchedule(activity.getApplicationContext(), jsonPayload);
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e("YaqeenNotif", "bridge.syncAdhanSchedule failed", err);
             return false;
         }
     }
@@ -350,7 +352,8 @@ public class YaqeenNativeBridge {
         try {
             YaqeenAdhanScheduler.cancelAll(activity.getApplicationContext());
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e("YaqeenNotif", "bridge.cancelAdhanSchedule failed", err);
             return false;
         }
     }
@@ -420,7 +423,8 @@ public class YaqeenNativeBridge {
     public boolean canScheduleExactAlarms() {
         try {
             return YaqeenReminderScheduler.canScheduleExactAlarms(activity.getApplicationContext());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w("YaqeenNotif", "bridge.canScheduleExactAlarms failed", err);
             return false;
         }
     }
@@ -429,7 +433,8 @@ public class YaqeenNativeBridge {
     public String syncReminderSchedule(String jsonPayload) {
         try {
             return YaqeenReminderScheduler.saveAndSchedule(activity.getApplicationContext(), jsonPayload);
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e("YaqeenNotif", "bridge.syncReminderSchedule failed", err);
             return "{\"ok\":false,\"count\":0,\"error\":\"bridge-error\"}";
         }
     }
@@ -439,7 +444,8 @@ public class YaqeenNativeBridge {
         try {
             YaqeenReminderScheduler.cancelAll(activity.getApplicationContext());
             return true;
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e("YaqeenNotif", "bridge.cancelReminderSchedule failed", err);
             return false;
         }
     }
@@ -453,7 +459,8 @@ public class YaqeenNativeBridge {
                 body,
                 channelId
             );
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.e("YaqeenNotif", "bridge.scheduleTestAlarm60s failed", err);
             return "{\"ok\":false,\"error\":\"bridge-error\"}";
         }
     }
@@ -462,7 +469,8 @@ public class YaqeenNativeBridge {
     public String getReminderScheduleSummary() {
         try {
             return YaqeenReminderScheduler.getSummaryJson(activity.getApplicationContext());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w("YaqeenNotif", "bridge.getReminderScheduleSummary failed", err);
             return "{}";
         }
     }
@@ -471,7 +479,8 @@ public class YaqeenNativeBridge {
     public String getNativeStoredScheduleJson() {
         try {
             return YaqeenReminderScheduler.getStoredScheduleSnapshotJson(activity.getApplicationContext());
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            Log.w("YaqeenNotif", "bridge.getNativeStoredScheduleJson failed", err);
             return "{\"available\":false,\"error\":\"bridge-error\"}";
         }
     }
@@ -480,7 +489,9 @@ public class YaqeenNativeBridge {
     public void recordRunNativeSync(int scheduledCount, String errorMsg) {
         try {
             YaqeenReminderScheduler.recordRunNativeSync(activity.getApplicationContext(), scheduledCount, errorMsg);
-        } catch (Throwable ignored) {}
+        } catch (Throwable err) {
+            Log.w("YaqeenNotif", "bridge.recordRunNativeSync failed", err);
+        }
     }
 
     @JavascriptInterface
