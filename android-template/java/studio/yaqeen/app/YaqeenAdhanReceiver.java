@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Build;
+import android.os.PowerManager;
 
 /**
  * Fires native Automatic Adhan playback via YaqeenAdhanService when AlarmManager
@@ -53,9 +54,22 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             label = "حان الآن موعد الأذان";
         }
 
+        PowerManager.WakeLock wakeLock = null;
+        try {
+            PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
+            if (pm != null) {
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yaqeen:adhan_receiver");
+                wakeLock.setReferenceCounted(false);
+                wakeLock.acquire(10_000L);
+            }
+        } catch (Throwable ignored) {
+            wakeLock = null;
+        }
+
         try {
             SharedPreferences prefs = context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE);
-            if (!prefs.getBoolean("adhan_auto_play", false)) {
+            if (!prefs.getBoolean("adhan_auto_play", true)) {
+                postFallbackNotification(context, label, "حان الآن موعد الأذان — اضغط لفتح مشغل الأذان والدعاء.");
                 return;
             }
 
@@ -94,6 +108,14 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             } catch (Throwable ignored) {
                 // ignore
             }
+        } finally {
+            try {
+                if (wakeLock != null && wakeLock.isHeld()) {
+                    wakeLock.release();
+                }
+            } catch (Throwable ignored) {
+                // ignore
+            }
         }
     }
 
@@ -121,7 +143,7 @@ public class YaqeenAdhanReceiver extends BroadcastReceiver {
             }
 
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(context, YaqeenNotificationChannels.CHANNEL_REMINDERS)
+                ? new Notification.Builder(context, YaqeenNotificationChannels.CHANNEL_ADHAN)
                 : new Notification.Builder(context);
 
             builder

@@ -355,7 +355,20 @@ jobs:
         run: |
           set -euo pipefail
           chmod +x gradlew
-          ./gradlew --no-daemon assembleDebug
+          LOG_FILE="$RUNNER_TEMP/gradle-debug.log"
+          set +e
+          ./gradlew --no-daemon --console=plain assembleDebug > "$LOG_FILE" 2>&1
+          RC=$?
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            echo "::error::Gradle assembleDebug failed (exit $RC). Concise error summary:"
+            if ! grep -nE -A 10 'What went wrong|error:|FAILED' "$LOG_FILE" | tail -n 200; then
+              tail -n 60 "$LOG_FILE"
+            fi
+            exit "$RC"
+          fi
+          echo "Gradle assembleDebug succeeded."
+          tail -n 20 "$LOG_FILE"
 
       - name: Stage Debug APK artifact
         run: |

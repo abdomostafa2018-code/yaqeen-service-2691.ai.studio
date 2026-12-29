@@ -351,6 +351,19 @@ public final class YaqeenAdhanScheduler {
         }
     }
 
+    public static JSONObject getRawStoredInfo(Context context) {
+        JSONObject info = new JSONObject();
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE);
+            info.put("autoPlay", prefs.getBoolean(KEY_AUTO_PLAY, false));
+            info.put("scheduledCount", prefs.getInt(KEY_SCHEDULED_COUNT, 0));
+            info.put("lastRestoreAt", prefs.getLong(KEY_LAST_RESTORE_AT, 0L));
+            info.put("lastError", prefs.getString(KEY_LAST_ERROR, ""));
+            info.put("rawJson", prefs.getString(KEY_SCHEDULE_JSON, ""));
+        } catch (Throwable ignored) {}
+        return info;
+    }
+
     private static void recordError(Context context, String msg) {
         try {
             context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
