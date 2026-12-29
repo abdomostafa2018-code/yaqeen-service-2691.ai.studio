@@ -128,7 +128,9 @@ export function NotificationsPanel({
     busy: localNotifBusy,
     notice: localNotifNotice,
     diagInfo,
+    storedSchedule,
     sendTypeTest10s,
+    sendOneMinuteTest,
     openExactAlarmSettings,
     refreshDiagnostics,
   } = useAppNotifications({
@@ -1166,6 +1168,20 @@ export function NotificationsPanel({
                   })}
                 </div>
 
+                <div className="pt-1 border-t border-[#181A18]/8 dark:border-white/8 space-y-2">
+                  <button
+                    type="button"
+                    disabled={localNotifBusy}
+                    onClick={() => void sendOneMinuteTest()}
+                    className="w-full py-2.5 px-3 rounded-xl bg-[#14533C] text-white text-xs font-semibold hover:bg-[#0f422f] disabled:opacity-60 transition-colors"
+                  >
+                    اختبار إشعار بعد دقيقة
+                  </button>
+                  <p className="text-[10px] text-[#6B6E68] dark:text-[#9CA5A0] leading-relaxed">
+                    يجدول إشعاراً واحداً بعد 60 ثانية بنفس طريقة AlarmManager الحقيقية — اضغطه ثم أغلق التطبيق تماماً للتأكد من وصول الإشعار.
+                  </p>
+                </div>
+
                 {diagInfo?.lastError && (
                   <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2">
                     سبب آخر تعثّر: {diagInfo.lastError}
@@ -1180,13 +1196,24 @@ export function NotificationsPanel({
 
                 {nativeMode && (
                   <div className="space-y-2 pt-1 border-t border-[#181A18]/8 dark:border-white/8">
+                    {diagInfo?.exactAlarm === 'denied' && (
+                      <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2 leading-relaxed">
+                        إذن المنبهات الدقيقة (SCHEDULE_EXACT_ALARM) غير ممنوح حالياً. فعّله بالضغط على الزر أدناه لضمان وصول الأذان والذكر في وقتهما الدقيق والتطبيق مغلق.
+                      </p>
+                    )}
                     {!exactAlarmPromptOpen ? (
                       <button
                         type="button"
                         onClick={() => setExactAlarmPromptOpen(true)}
-                        className="w-full py-2 px-3 rounded-xl border border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] bg-[#14533C]/5 font-medium hover:bg-[#14533C]/12"
+                        className={`w-full py-2 px-3 rounded-xl border font-medium ${
+                          diagInfo?.exactAlarm === 'denied'
+                            ? 'border-amber-600/50 text-amber-900 dark:text-amber-200 bg-amber-500/15 hover:bg-amber-500/25'
+                            : 'border-[#14533C]/35 text-[#14533C] dark:text-[#66C7A3] bg-[#14533C]/5 hover:bg-[#14533C]/12'
+                        }`}
                       >
-                        إذن المنبهات الدقيقة (SCHEDULE_EXACT_ALARM)
+                        {diagInfo?.exactAlarm === 'granted'
+                          ? 'إذن المنبهات الدقيقة مفعّل (SCHEDULE_EXACT_ALARM)'
+                          : 'إذن المنبهات الدقيقة (SCHEDULE_EXACT_ALARM)'}
                       </button>
                     ) : (
                       <div className="rounded-xl bg-[#FBF6EA] dark:bg-[#1A1711] border border-[#C9B382]/45 p-3 space-y-2 text-[11px] leading-relaxed">
@@ -1230,6 +1257,174 @@ export function NotificationsPanel({
                   >
                     {localNotifNotice.text}
                   </p>
+                )}
+              </section>
+
+              {/* Actual Scheduled Notifications read directly from Native SharedPreferences */}
+              <section className="rounded-2xl bg-white dark:bg-[#141E1A] border border-[#181A18]/10 dark:border-white/10 p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-[#181A18] dark:text-[#F2EFE9]">
+                    الإشعارات المجدولة فعليا
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => void refreshDiagnostics()}
+                    className="text-[11px] font-medium text-[#14533C] dark:text-[#66C7A3] hover:underline"
+                  >
+                    تحديث القائمة
+                  </button>
+                </div>
+
+                <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 p-3 space-y-1.5 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#575A55] dark:text-[#B4B9B3]">إذن المنبهات الدقيقة:</span>
+                    <span
+                      className={`font-semibold ${
+                        storedSchedule?.canExactAlarms === true
+                          ? 'text-[#14533C] dark:text-[#66C7A3]'
+                          : storedSchedule?.canExactAlarms === false
+                          ? 'text-rose-700 dark:text-rose-300'
+                          : 'text-[#6B6E68] dark:text-[#9CA5A0]'
+                      }`}
+                    >
+                      {storedSchedule?.canExactAlarms === true
+                        ? 'ممنوح'
+                        : storedSchedule?.canExactAlarms === false
+                        ? 'غير ممنوح'
+                        : 'غير متاح خارج أندرويد'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#575A55] dark:text-[#B4B9B3]">آخر تشغيل لـ runNativeSync:</span>
+                    <span className="font-semibold text-[#181A18] dark:text-[#F2EFE9] tabular-nums">
+                      {storedSchedule?.lastRunNativeSyncAt
+                        ? new Date(storedSchedule.lastRunNativeSyncAt).toLocaleString('ar-EG', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                            hour12: true,
+                          })
+                        : 'لم يُسجَّل تشغيل بعد'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#575A55] dark:text-[#B4B9B3]">عدد ما جدولته runNativeSync:</span>
+                    <span className="font-semibold text-[#181A18] dark:text-[#F2EFE9] tabular-nums">
+                      {storedSchedule?.lastRunNativeSyncAt != null
+                        ? `${storedSchedule.lastRunNativeSyncCount ?? 0} إشعار`
+                        : '—'}
+                    </span>
+                  </div>
+                  {storedSchedule?.lastRunNativeSyncError && (
+                    <div className="text-rose-700 dark:text-rose-300 pt-1">
+                      خطأ آخر مزامنة: {storedSchedule.lastRunNativeSyncError}
+                    </div>
+                  )}
+                </div>
+
+                {!storedSchedule?.available ? (
+                  <p className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2.5 leading-relaxed">
+                    {storedSchedule?.reason ||
+                      'تعذّرت قراءة التخزين النيتف الذي يعتمد عليه الـ Receiver.'}
+                  </p>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-2 gap-2 text-[11px]">
+                      <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 px-3 py-2">
+                        <div className="text-[#6B6E68] dark:text-[#9CA5A0]">الأذان المخزّن</div>
+                        <div className="font-semibold tabular-nums">
+                          {storedSchedule.adhanFutureCount} قادم
+                          {storedSchedule.adhanPastCount > 0 ? ` · ${storedSchedule.adhanPastCount} فات` : ''}
+                        </div>
+                      </div>
+                      <div className="rounded-xl bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 px-3 py-2">
+                        <div className="text-[#6B6E68] dark:text-[#9CA5A0]">الأذكار/التذكيرات</div>
+                        <div className="font-semibold tabular-nums">
+                          {storedSchedule.remindersFutureCount} قادم
+                          {storedSchedule.remindersPastCount > 0 ? ` · ${storedSchedule.remindersPastCount} فات` : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    {storedSchedule.storedTotal === 0 ? (
+                      <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2.5 leading-relaxed">
+                        القائمة في التخزين النيتف فاضية تماماً — لا توجد أي إشعارات محفوظة للـ Receiver حالياً.
+                      </p>
+                    ) : storedSchedule.futureCount === 0 ? (
+                      <p role="alert" className="text-[11px] text-amber-800 dark:text-amber-200 bg-amber-500/10 border border-amber-500/30 rounded-xl px-3 py-2.5 leading-relaxed">
+                        كل المواعيد المحفوظة في التخزين النيتف عدّت بالفعل ({storedSchedule.pastCount} موعد منتهٍ ولا يوجد أي موعد قادم).
+                        {storedSchedule.latestPastItem && (
+                          <span className="block mt-1 tabular-nums">
+                            آخر موعد فات: {storedSchedule.latestPastItem.title} —{' '}
+                            {new Date(storedSchedule.latestPastItem.atMs).toLocaleString('ar-EG', {
+                              day: '2-digit',
+                              month: '2-digit',
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              hour12: true,
+                            })}
+                          </span>
+                        )}
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-medium text-[#575A55] dark:text-[#B4B9B3]">
+                          أول {storedSchedule.upcomingTop10.length} إشعارات قادمة من تخزين الـ Receiver:
+                        </div>
+                        <div className="space-y-1.5 max-h-64 overflow-y-auto pl-0.5">
+                          {storedSchedule.upcomingTop10.map((item, idx) => {
+                            const kindLabels: Record<string, string> = {
+                              adhan: 'أذان',
+                              'prayer-reminder': 'قبل الصلاة',
+                              salawat: 'صلاة على النبي',
+                              istighfar: 'استغفار',
+                              dhikr: 'اذكر الله',
+                              adhkar: 'أذكار',
+                              wird: 'الورد القرآني',
+                              general: 'تذكير',
+                            };
+                            const typeLabel = kindLabels[item.kind] || item.kind;
+                            return (
+                              <div
+                                key={`${item.source}-${item.atMs}-${idx}`}
+                                className="flex items-center justify-between gap-2 rounded-xl bg-[#F8F6F1] dark:bg-[#0C1311] border border-[#181A18]/8 dark:border-white/8 px-3 py-2 text-[11px]"
+                              >
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#181A18] dark:text-[#F2EFE9] truncate">
+                                    {idx + 1}. {typeLabel}
+                                    {item.title && item.title !== typeLabel ? ` — ${item.title}` : ''}
+                                  </div>
+                                  <div className="text-[10px] text-[#6B6E68] dark:text-[#9CA5A0]">
+                                    قناة: {item.channelId}
+                                  </div>
+                                </div>
+                                <div className="shrink-0 text-left tabular-nums text-[10px] font-medium text-[#14533C] dark:text-[#66C7A3]">
+                                  {new Date(item.atMs).toLocaleString('ar-EG', {
+                                    day: '2-digit',
+                                    month: '2-digit',
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                    hour12: true,
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {(storedSchedule.adhanLastError || storedSchedule.remindersLastError) && (
+                      <p role="alert" className="text-[11px] text-rose-700 dark:text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2 leading-relaxed">
+                        {storedSchedule.adhanLastError ? `خطأ الأذان: ${storedSchedule.adhanLastError}` : ''}
+                        {storedSchedule.adhanLastError && storedSchedule.remindersLastError ? ' · ' : ''}
+                        {storedSchedule.remindersLastError ? `خطأ التذكيرات: ${storedSchedule.remindersLastError}` : ''}
+                      </p>
+                    )}
+                  </>
                 )}
               </section>
 

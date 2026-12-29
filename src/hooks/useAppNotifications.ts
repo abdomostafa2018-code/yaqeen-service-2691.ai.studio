@@ -4,16 +4,19 @@ import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from '../data/adh
 import {
   DHIKR_PHRASE,
   EXACT_ALARM_RESUME_KEY,
+  type NativeStoredScheduleSnapshot,
   type ScheduleCounts,
   type YaqeenAlertType,
   getMissingRawSounds,
   getNativeNotificationDiagnostics,
+  getNativeStoredScheduleSnapshot,
   isAndroidNative,
   isCapacitorNative,
   isIosNative,
   openAndroidExactAlarmSettings,
   requestNativeNotificationPermissions,
   scheduleAndroidPrayerNotifications,
+  scheduleOneMinuteTestNotification,
   scheduleSingleTypeTest10s,
   sendNativeDiagnosticNotification,
 } from '../lib/androidBridge';
@@ -123,10 +126,17 @@ export function useAppNotifications({
     lastAdhanResult: string | null;
     rebootStatus: string;
   } | null>(null);
+  const [storedSchedule, setStoredSchedule] = useState<NativeStoredScheduleSnapshot | null>(null);
 
   const clearNotice = useCallback(() => setNotice(null), []);
 
   const refreshDiagnostics = useCallback(async () => {
+    try {
+      const storedSnap = await getNativeStoredScheduleSnapshot();
+      setStoredSchedule(storedSnap);
+    } catch {
+      // keep previous snapshot
+    }
     if (!isNative) return null;
     try {
       const snap = await getNativeNotificationDiagnostics();
@@ -186,9 +196,9 @@ export function useAppNotifications({
   }, [isNative]);
 
   useEffect(() => {
-    if (!isOpen || !isNative) return;
+    if (!isOpen) return;
     void refreshDiagnostics();
-  }, [isOpen, isNative, refreshDiagnostics]);
+  }, [isOpen, refreshDiagnostics]);
 
   // Only query server push status on Web/PWA — never touch Firestore/API from native local alerts
   useEffect(() => {
@@ -371,6 +381,43 @@ export function useAppNotifications({
     [refreshDiagnostics, selectedCity.name, settings]
   );
 
+  const sendOneMinuteTest = useCallback(async () => {
+    setBusy(true);
+    try {
+      const res = await scheduleOneMinuteTestNotification(selectedCity.name);
+      if (res.ok) {
+        const fireTime = res.triggerAtMs
+          ? new Date(res.triggerAtMs).toLocaleTimeString('ar-EG', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+              hour12: true,
+            })
+          : 'بعد 60 ثانية';
+        const exactNote = res.canExact
+          ? ''
+          : ' (ملاحظة: إذن المنبهات الدقيقة SCHEDULE_EXACT_ALARM غير ممنوح — قد يتأخر الإشعار قليلاً حتى تفعيله من الإعدادات.)';
+        setNotice({
+          type: res.canExact ? 'success' : 'info',
+          text: `تم جدولة إشعار واحد عبر ${res.method || 'AlarmManager'} على القناة ${res.channelId} الساعة ${fireTime}. أغلق التطبيق الآن تماماً للتجربة.${exactNote}`,
+        });
+      } else {
+        setNotice({
+          type: 'error',
+          text: res.error || 'تعذّر جدولة اختبار الإشعار بعد دقيقة.',
+        });
+      }
+      void refreshDiagnostics();
+      return res;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setNotice({ type: 'error', text: msg });
+      return { ok: false, channelId: 'dhikr_v2', error: msg };
+    } finally {
+      setBusy(false);
+    }
+  }, [refreshDiagnostics, selectedCity.name]);
+
   const openExactAlarmSettings = useCallback(async () => {
     try {
       try {
@@ -402,11 +449,13 @@ export function useAppNotifications({
     clearNotice,
     serverDiag,
     diagInfo,
+    storedSchedule,
     refreshDiagnostics,
     sendAdhanTest,
     sendPrePrayerTest,
     sendDhikrTest,
     sendTypeTest10s,
+    sendOneMinuteTest,
     rescheduleLocalPrayers,
     openExactAlarmSettings,
   };

@@ -116,6 +116,7 @@ import { AdhanVideoOverlay } from './components/AdhanVideoOverlay';
 import { SHEIKH_MUHAMMAD_OBADA_RECITER } from './components/ListenQuranView';
 import {
   EXACT_ALARM_RESUME_KEY,
+  checkExactAlarmPermission,
   checkNativeNotificationPermissions,
   configureNativeStatusBar,
   ensureYaqeenAndroidChannels,
@@ -128,8 +129,10 @@ import {
   registerNativePushListeners,
   registerNativeResumeListener,
   recordNativeAdhanResult,
+  recordRunNativeSync,
   requestNativeNotificationPermissions,
   scheduleAndroidPrayerNotifications,
+  scheduleAndroidPrayerNotificationsWithReport,
   sendNativeDiagnosticNotification,
 } from './lib/androidBridge';
 import {
@@ -1424,12 +1427,35 @@ export default function App() {
     }
 
     const runNativeSync = () => {
-      try {
-        void ensureYaqeenAndroidChannels().catch(() => undefined);
-      } catch {
-        // ignore channel errors
-      }
-      void scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId).catch(() => undefined);
+      void (async () => {
+        try {
+          if (isAndroidNative()) {
+            await ensureYaqeenAndroidChannels().catch(() => undefined);
+          }
+          const exactState = isAndroidNative()
+            ? await checkExactAlarmPermission().catch(() => 'unknown' as const)
+            : 'unknown';
+          if (exactState === 'denied' && notifSettings.masterEnabled) {
+            setPushFeedback({
+              type: 'warning',
+              text: 'إذن المنبهات الدقيقة (SCHEDULE_EXACT_ALARM) غير ممنوح — قد تتأخر تنبيهات الأذان والذكر والتطبيق مغلق. افتح الإعدادات ← عامة واضغط زر إذن المنبهات الدقيقة لتفعيله.',
+            });
+          }
+          const report = await scheduleAndroidPrayerNotificationsWithReport(
+            notifSettings,
+            selectedCity,
+            methodId
+          ).catch((err) => ({
+            total: 0,
+            counts: { adhan: 0, prayer_reminder: 0, salawat: 0, istighfar: 0, dhikr: 0, daily: 0 },
+            missingRawSounds: [] as string[],
+            error: err instanceof Error ? err.message : String(err),
+          }));
+          recordRunNativeSync(report.total, report.error);
+        } catch (err) {
+          recordRunNativeSync(0, err instanceof Error ? err.message : String(err));
+        }
+      })();
       try {
         void initOneSignalIfConfigured({ requestPermission: false })
           .then((res) => {
@@ -1786,10 +1812,22 @@ export default function App() {
         const granted = Boolean(osInit.permissionGranted) || perms.local === 'granted';
         if (granted) {
           setNotifPermission('granted');
+          await scheduleAndroidPrayerNotifications(notifSettings, selectedCity, methodId).catch(() => undefined);
           await syncOneSignalUserTags(notifSettings, selectedCity, methodId);
+          const exactState = isAndroidNative()
+            ? await checkExactAlarmPermission().catch(() => 'unknown' as const)
+            : 'unknown';
+          if (exactState === 'denied') {
+            setPushActive(Boolean(osInit.subscriptionId));
+            const msg =
+              'تم منح إذن الإشعارات وجدولة التنبيهات، لكن إذن المنبهات الدقيقة (SCHEDULE_EXACT_ALARM) غير ممنوح — اضغط زر «إذن المنبهات الدقيقة» أسفل قسم الاختبارات لضمان الوصول في الثانية المحددة.';
+            setPushFeedback({ type: 'warning', text: msg });
+            pushAlert('تفعيل المنبهات الدقيقة', msg, false);
+            return Boolean(osInit.subscriptionId);
+          }
           if (osInit.subscriptionId) {
             setPushActive(true);
-            const msg = 'تم تفعيل إشعارات OneSignal وFirebase ومزامنة اختياراتك ومدينتك بنجاح — ستصلك الإشعارات حتى والتطبيق مغلق تماماً.';
+            const msg = 'تم تفعيل الإشعارات وجدولة الأذان والذكر عبر AlarmManager بنجاح — ستصلك حتى والتطبيق مغلق تماماً.';
             setPushFeedback({ type: 'success', text: msg });
             pushAlert('تم تفعيل الإشعارات', msg, false);
             return true;
@@ -1797,7 +1835,7 @@ export default function App() {
           setPushActive(false);
           const msg =
             osInit.reason ||
-            'تم منح إذن الإشعارات بنجاح، لكن معرّف OneSignal/FCM لم يُسجَّل بعد. تأكد من إضافة ملف google-services.json وربط Firebase في لوحة OneSignal وإعادة بناء التطبيق.';
+            'تم منح إذن الإشعارات وجدولة الأذان والذكر محلياً عبر AlarmManager بنجاح. لكن معرّف OneSignal/FCM لم يُسجَّل بعد — تأكد من ربط Firebase في لوحة OneSignal وإعادة بناء التطبيق.';
           setPushFeedback({ type: 'warning', text: msg });
           return false;
         }
@@ -1934,6 +1972,8 @@ export default function App() {
           if (granted) {
             setNotifPermission('granted');
             setPushActive(true);
+            await ensureYaqeenAndroidChannels().catch(() => undefined);
+            await scheduleAndroidPrayerNotifications(nextSettings, selectedCity, methodId).catch(() => undefined);
             await syncOneSignalUserTags(nextSettings, selectedCity, methodId);
           } else if (nativePerms?.local === 'denied') {
             setNotifPermission('denied');

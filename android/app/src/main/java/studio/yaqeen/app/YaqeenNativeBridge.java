@@ -417,6 +417,73 @@ public class YaqeenNativeBridge {
     }
 
     @JavascriptInterface
+    public boolean canScheduleExactAlarms() {
+        try {
+            return YaqeenReminderScheduler.canScheduleExactAlarms(activity.getApplicationContext());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String syncReminderSchedule(String jsonPayload) {
+        try {
+            return YaqeenReminderScheduler.saveAndSchedule(activity.getApplicationContext(), jsonPayload);
+        } catch (Throwable ignored) {
+            return "{\"ok\":false,\"count\":0,\"error\":\"bridge-error\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public boolean cancelReminderSchedule() {
+        try {
+            YaqeenReminderScheduler.cancelAll(activity.getApplicationContext());
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @JavascriptInterface
+    public String scheduleTestAlarm60s(String title, String body, String channelId) {
+        try {
+            return YaqeenReminderScheduler.scheduleTestAlarm60s(
+                activity.getApplicationContext(),
+                title,
+                body,
+                channelId
+            );
+        } catch (Throwable ignored) {
+            return "{\"ok\":false,\"error\":\"bridge-error\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String getReminderScheduleSummary() {
+        try {
+            return YaqeenReminderScheduler.getSummaryJson(activity.getApplicationContext());
+        } catch (Throwable ignored) {
+            return "{}";
+        }
+    }
+
+    @JavascriptInterface
+    public String getNativeStoredScheduleJson() {
+        try {
+            return YaqeenReminderScheduler.getStoredScheduleSnapshotJson(activity.getApplicationContext());
+        } catch (Throwable ignored) {
+            return "{\"available\":false,\"error\":\"bridge-error\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public void recordRunNativeSync(int scheduledCount, String errorMsg) {
+        try {
+            YaqeenReminderScheduler.recordRunNativeSync(activity.getApplicationContext(), scheduledCount, errorMsg);
+        } catch (Throwable ignored) {}
+    }
+
+    @JavascriptInterface
     public boolean isIgnoringBatteryOptimizations() {
         try {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {

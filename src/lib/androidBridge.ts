@@ -699,7 +699,18 @@ export async function requestNativeNotificationPermissions(): Promise<{
 }
 
 export async function checkExactAlarmPermission(): Promise<ExactAlarmState> {
-  if (!isAndroidNative() || !isPluginAvailable('LocalNotifications')) return 'unknown';
+  if (!isAndroidNative()) return 'unknown';
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: { canScheduleExactAlarms?: () => boolean };
+    };
+    if (typeof win.YaqeenNative?.canScheduleExactAlarms === 'function') {
+      return win.YaqeenNative.canScheduleExactAlarms() ? 'granted' : 'denied';
+    }
+  } catch {
+    // fall through to Capacitor plugin
+  }
+  if (!isPluginAvailable('LocalNotifications')) return 'unknown';
   try {
     const res = await LocalNotifications.checkExactNotificationSetting();
     if (res?.exact_alarm === 'granted') return 'granted';
@@ -1046,6 +1057,16 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
         await LocalNotifications.cancel({
           notifications: oldYaqeenIds.map((id) => ({ id })),
         }).catch(() => undefined);
+      }
+      if (isAndroid) {
+        try {
+          const win = window as unknown as {
+            YaqeenNative?: { cancelReminderSchedule?: () => boolean };
+          };
+          win.YaqeenNative?.cancelReminderSchedule?.();
+        } catch {
+          // ignore
+        }
       }
       syncNativeAdhanSchedule(settings, city, methodId);
       writeLocalJson(LS_SCHEDULE_META_KEY, {
@@ -1590,47 +1611,110 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
       return { total: 0, counts, missingRawSounds, error: null };
     }
 
-    // 4) Schedule NEW batch first via OS AlarmManager (with safe fallbacks for restricted ROMs / icons)
+    // 4) Schedule via native Android AlarmManager (NotificationReceiver + YaqeenAdhanReceiver) when available
     let fallbackUsed = exactAlarmStatus === 'denied';
     let fallbackError: string | null = null;
-    try {
-      await LocalNotifications.schedule({ notifications: cappedSelected });
-    } catch (err1) {
-      fallbackUsed = true;
-      const msg1 = err1 instanceof Error ? err1.message : String(err1);
-      fallbackError = `exact/icon: ${msg1}`.slice(0, 180);
-      console.warn('[YaqeenNotifications] Primary schedule failed, retrying without allowWhileIdle:', err1);
-      const relaxed = cappedSelected.map((n) => ({
-        ...n,
-        schedule: n.schedule?.at ? { at: n.schedule.at, allowWhileIdle: false } : n.schedule,
-      }));
+    let scheduledTotal = cappedSelected.length;
+
+    const nativeBridge = isAndroid
+      ? (window as unknown as {
+          YaqeenNative?: { syncReminderSchedule?: (jsonPayload: string) => string };
+        }).YaqeenNative
+      : undefined;
+
+    if (isAndroid && typeof nativeBridge?.syncReminderSchedule === 'function') {
+      const reminderPayload = {
+        alarms: cappedSelected
+          .filter((n) => n.extra?.kind !== 'adhan')
+          .map((n) => ({
+            id: n.id,
+            atMs: n.schedule?.at ? new Date(n.schedule.at).getTime() : 0,
+            title: n.title || 'يقين',
+            body: n.body || '',
+            channelId: n.channelId || ANDROID_CHANNEL_IDS.DHIKR,
+            kind: typeof n.extra?.kind === 'string' ? n.extra.kind : 'dhikr',
+            alarmKey: typeof n.extra?.nid === 'string' ? n.extra.nid : `rem-${n.id}`,
+          }))
+          .filter((a) => a.atMs > nowMs + 5000)
+          .sort((a, b) => a.atMs - b.atMs),
+      };
+
       try {
-        await LocalNotifications.schedule({ notifications: relaxed });
-      } catch (err2) {
-        const msg2 = err2 instanceof Error ? err2.message : String(err2);
-        fallbackError = `relaxed: ${msg2}`.slice(0, 180);
-        console.warn('[YaqeenNotifications] Relaxed schedule failed, retrying without smallIcon:', err2);
-        const minimal = relaxed.map(({ smallIcon: _si, ...rest }) => rest);
-        await LocalNotifications.schedule({ notifications: minimal });
+        const rawRes = nativeBridge.syncReminderSchedule(JSON.stringify(reminderPayload));
+        const parsed = JSON.parse(rawRes || '{}') as {
+          ok?: boolean;
+          count?: number;
+          error?: string;
+        };
+        if (parsed.ok) {
+          const adhanOk = syncNativeAdhanSchedule(settings, city, methodId);
+          // Count native Adhan alarms + native Reminder alarms (no duplicates via Capacitor)
+          scheduledTotal = (parsed.count ?? 0) + (adhanOk ? counts.adhan : 0);
+          if (parsed.error) fallbackError = parsed.error.slice(0, 180);
+          if (oldYaqeenIds.length > 0) {
+            await LocalNotifications.cancel({
+              notifications: oldYaqeenIds.map((id) => ({ id })),
+            }).catch(() => undefined);
+          }
+          // If native Adhan bridge failed for any reason, schedule Adhan via LocalNotifications so nothing is lost
+          if (!adhanOk) {
+            const adhanOnly = cappedSelected.filter((n) => n.extra?.kind === 'adhan');
+            if (adhanOnly.length > 0) {
+              await LocalNotifications.schedule({ notifications: adhanOnly }).catch(() => undefined);
+              scheduledTotal = (parsed.count ?? 0) + adhanOnly.length;
+            }
+          }
+        } else {
+          throw new Error(parsed.error || 'native-reminder-schedule-failed');
+        }
+      } catch (nativeErr) {
+        fallbackUsed = true;
+        const msg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr);
+        fallbackError = `native: ${msg}`.slice(0, 180);
+        await LocalNotifications.schedule({ notifications: cappedSelected });
+        syncNativeAdhanSchedule(settings, city, methodId);
       }
-    }
+    } else {
+      // Fallback for older APKs or iOS: Capacitor LocalNotifications (with safe fallbacks for restricted ROMs)
+      try {
+        await LocalNotifications.schedule({ notifications: cappedSelected });
+      } catch (err1) {
+        fallbackUsed = true;
+        const msg1 = err1 instanceof Error ? err1.message : String(err1);
+        fallbackError = `exact/icon: ${msg1}`.slice(0, 180);
+        console.warn('[YaqeenNotifications] Primary schedule failed, retrying without allowWhileIdle:', err1);
+        const relaxed = cappedSelected.map((n) => ({
+          ...n,
+          schedule: n.schedule?.at ? { at: n.schedule.at, allowWhileIdle: false } : n.schedule,
+        }));
+        try {
+          await LocalNotifications.schedule({ notifications: relaxed });
+        } catch (err2) {
+          const msg2 = err2 instanceof Error ? err2.message : String(err2);
+          fallbackError = `relaxed: ${msg2}`.slice(0, 180);
+          console.warn('[YaqeenNotifications] Relaxed schedule failed, retrying without smallIcon:', err2);
+          const minimal = relaxed.map(({ smallIcon: _si, ...rest }) => rest);
+          await LocalNotifications.schedule({ notifications: minimal });
+        }
+      }
 
-    // 5) Safe Diff/Replace: ONLY cancel obsolete IDs AFTER the new schedule succeeded!
-    const nextIdSet = new Set(cappedSelected.map((n) => n.id));
-    const obsoleteIds = oldYaqeenIds.filter((id) => !nextIdSet.has(id));
-    if (obsoleteIds.length > 0) {
-      await LocalNotifications.cancel({
-        notifications: obsoleteIds.map((id) => ({ id })),
-      }).catch((cancelErr) => {
-        console.warn('[YaqeenNotifications] Failed to cancel obsolete IDs:', cancelErr);
-      });
-    }
+      // 5) Safe Diff/Replace: ONLY cancel obsolete IDs AFTER the new schedule succeeded!
+      const nextIdSet = new Set(cappedSelected.map((n) => n.id));
+      const obsoleteIds = oldYaqeenIds.filter((id) => !nextIdSet.has(id));
+      if (obsoleteIds.length > 0) {
+        await LocalNotifications.cancel({
+          notifications: obsoleteIds.map((id) => ({ id })),
+        }).catch((cancelErr) => {
+          console.warn('[YaqeenNotifications] Failed to cancel obsolete IDs:', cancelErr);
+        });
+      }
 
-    syncNativeAdhanSchedule(settings, city, methodId);
+      syncNativeAdhanSchedule(settings, city, methodId);
+    }
 
     writeLocalJson(LS_SCHEDULE_META_KEY, {
       lastScheduledAt: nowMs,
-      count: cappedSelected.length,
+      count: scheduledTotal,
       exactAlarmStatus,
       fallbackUsed,
       cityId: city.id,
@@ -1641,7 +1725,7 @@ export async function scheduleAndroidPrayerNotificationsWithReport(
       ...(fallbackError ? { lastError: fallbackError } : {}),
     } satisfies NativeScheduleMeta);
 
-    return { total: cappedSelected.length, counts, missingRawSounds, error: fallbackError };
+    return { total: scheduledTotal, counts, missingRawSounds, error: fallbackError };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[YaqeenNotifications] scheduleAndroidPrayerNotificationsWithReport failed:', err);
@@ -1777,6 +1861,124 @@ export async function scheduleSingleTypeTest10s(
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     return { ok: false, channelId, missingRawSound: missingRaw, error: msg.slice(0, 180) };
+  }
+}
+
+/**
+ * Schedules ONE real notification 60 seconds from now using the exact same
+ * AlarmManager scheduling pipeline used for real prayer & dhikr alerts
+ * so the user can swipe/close the app completely and verify closed-app delivery.
+ */
+export async function scheduleOneMinuteTestNotification(
+  cityName: string
+): Promise<{
+  ok: boolean;
+  triggerAtMs?: number;
+  method?: string;
+  canExact?: boolean;
+  channelId: string;
+  error?: string;
+}> {
+  const channelId = ANDROID_CHANNEL_IDS.DHIKR;
+  if (!isCapacitorNative()) {
+    return {
+      ok: false,
+      channelId,
+      error: 'اختبار «بعد دقيقة» عبر AlarmManager متاح داخل تطبيق أندرويد فقط.',
+    };
+  }
+  try {
+    if (isPluginAvailable('LocalNotifications')) {
+      const perms = await LocalNotifications.checkPermissions();
+      if (perms.display !== 'granted') {
+        const req = await LocalNotifications.requestPermissions();
+        if (req.display !== 'granted') {
+          return {
+            ok: false,
+            channelId,
+            error: 'تم رفض إذن الإشعارات (POST_NOTIFICATIONS).',
+          };
+        }
+      }
+    }
+    if (isAndroidNative()) {
+      await ensureYaqeenAndroidChannels();
+    }
+
+    const title = 'اختبار إشعار يقين بعد دقيقة';
+    const body = `سبحان الله وبحمده، سبحان الله العظيم · (${cityName}) — وصل التنبيه والتطبيق مغلق.`;
+
+    // Primary path on Android: native AlarmManager -> NotificationReceiver -> NotificationManager
+    if (isAndroidNative()) {
+      const bridge = (window as unknown as {
+        YaqeenNative?: {
+          scheduleTestAlarm60s?: (t: string, b: string, c: string) => string;
+        };
+      }).YaqeenNative;
+      if (typeof bridge?.scheduleTestAlarm60s === 'function') {
+        const raw = bridge.scheduleTestAlarm60s(title, body, channelId);
+        const parsed = JSON.parse(raw || '{}') as {
+          ok?: boolean;
+          triggerAtMs?: number;
+          method?: string;
+          canExact?: boolean;
+          channelId?: string;
+          error?: string;
+        };
+        if (parsed.ok) {
+          return {
+            ok: true,
+            triggerAtMs: parsed.triggerAtMs,
+            method: parsed.method || 'AlarmManager',
+            canExact: Boolean(parsed.canExact),
+            channelId: parsed.channelId || channelId,
+          };
+        }
+        return {
+          ok: false,
+          channelId,
+          error: parsed.error || 'تعذّر جدولة اختبار AlarmManager.',
+        };
+      }
+    }
+
+    // Fallback for older APKs / iOS: Capacitor LocalNotifications with the exact same 60s schedule
+    const exactAlarmStatus = await checkExactAlarmPermission();
+    const fireAtMs = Date.now() + 60_000;
+    await LocalNotifications.schedule({
+      notifications: [
+        {
+          id: 709060,
+          title,
+          body,
+          channelId,
+          smallIcon: 'ic_stat_yaqeen',
+          iconColor: '#184534',
+          schedule: { at: new Date(fireAtMs), allowWhileIdle: exactAlarmStatus !== 'denied' },
+          extra: {
+            nid: `test60s-${fireAtMs}`,
+            tag: 'yaqeen-test60s',
+            kind: 'dhikr',
+            type: 'speech',
+            isSpeech: true,
+            playAdhan: false,
+            label: title,
+            text: body,
+            url: '/?kind=dhikr',
+          },
+        },
+      ],
+    });
+    return {
+      ok: true,
+      triggerAtMs: fireAtMs,
+      method: exactAlarmStatus === 'denied' ? 'LocalNotifications(inexact)' : 'LocalNotifications(exact)',
+      canExact: exactAlarmStatus === 'granted',
+      channelId,
+    };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { ok: false, channelId, error: msg.slice(0, 180) };
   }
 }
 
@@ -2123,22 +2325,57 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
   }
 
   let nativeAdhanResult: string | null = null;
+  let nativeAdhanScheduledCount = 0;
+  let nativeReminderScheduledCount = 0;
+  let nativeReminderLastError: string | null = null;
+  let nativeReminderDeliveredAt: number | null = null;
+  let nativeReminderDeliveredLabel: string | null = null;
+  let nativeFirstFive: Array<{ id: number; title?: string; at?: string }> = [];
   if (android) {
     try {
       const win = window as unknown as {
-        YaqeenNative?: { getLastAdhanStatus?: () => string };
+        YaqeenNative?: {
+          getLastAdhanStatus?: () => string;
+          getReminderScheduleSummary?: () => string;
+        };
       };
       if (typeof win.YaqeenNative?.getLastAdhanStatus === 'function') {
         const parsed = JSON.parse(win.YaqeenNative.getLastAdhanStatus() || '{}') as {
           lastAdhanResult?: string;
+          scheduledCount?: number;
         };
         if (parsed.lastAdhanResult) nativeAdhanResult = parsed.lastAdhanResult;
+        if (typeof parsed.scheduledCount === 'number') nativeAdhanScheduledCount = parsed.scheduledCount;
+      }
+      if (typeof win.YaqeenNative?.getReminderScheduleSummary === 'function') {
+        const summary = JSON.parse(win.YaqeenNative.getReminderScheduleSummary() || '{}') as {
+          scheduledCount?: number;
+          lastError?: string;
+          lastDeliveredAt?: number;
+          lastDeliveredLabel?: string;
+          firstFive?: Array<{ atMs?: number; title?: string; kind?: string }>;
+        };
+        if (typeof summary.scheduledCount === 'number') nativeReminderScheduledCount = summary.scheduledCount;
+        if (summary.lastError) nativeReminderLastError = summary.lastError;
+        if (summary.lastDeliveredAt) nativeReminderDeliveredAt = summary.lastDeliveredAt;
+        if (summary.lastDeliveredLabel) nativeReminderDeliveredLabel = summary.lastDeliveredLabel;
+        if (Array.isArray(summary.firstFive)) {
+          nativeFirstFive = summary.firstFive
+            .filter((r) => typeof r.atMs === 'number' && r.atMs > 0)
+            .map((r, idx) => ({
+              id: 810000 + idx,
+              title: r.title,
+              at: new Date(r.atMs as number).toISOString(),
+            }));
+        }
       }
     } catch {
       // ignore native status parse errors
     }
   }
 
+  const nativeTotal = nativeAdhanScheduledCount + nativeReminderScheduledCount;
+  const useNativeStats = android && nativeTotal > 0;
   const missingRawSounds = getMissingRawSounds();
 
   return {
@@ -2153,19 +2390,27 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     remindersChannelReady,
     adhanChannelReady,
     channelsCount,
-    pendingCount: pendingReadFailed ? (meta?.count ?? 0) : pendingTotalCount,
-    pendingPrayerCount,
-    pendingCountsByType: pendingReadFailed ? (meta?.counts ?? pendingCountsByType) : pendingCountsByType,
+    pendingCount: useNativeStats
+      ? nativeTotal
+      : pendingReadFailed
+      ? (meta?.count ?? 0)
+      : pendingTotalCount,
+    pendingPrayerCount: useNativeStats ? nativeAdhanScheduledCount : pendingPrayerCount,
+    pendingCountsByType: useNativeStats
+      ? (meta?.counts ?? pendingCountsByType)
+      : pendingReadFailed
+      ? (meta?.counts ?? pendingCountsByType)
+      : pendingCountsByType,
     missingRawSounds,
-    pendingPreview: pendingList,
+    pendingPreview: useNativeStats && nativeFirstFive.length > 0 ? nativeFirstFive : pendingList,
     nextPrayerAlarm,
     lastScheduledAt: meta?.lastScheduledAt ?? null,
     lastScheduledCount: meta?.count ?? 0,
-    lastScheduleError: meta?.lastError ?? null,
+    lastScheduleError: nativeReminderLastError ?? meta?.lastError ?? null,
     lastTriggeredAt: events?.lastTriggeredAt ?? null,
     lastTriggeredLabel: events?.lastTriggeredLabel ?? null,
-    lastDeliveredAt: events?.lastDeliveredAt ?? null,
-    lastDeliveredLabel: events?.lastDeliveredLabel ?? null,
+    lastDeliveredAt: nativeReminderDeliveredAt ?? events?.lastDeliveredAt ?? null,
+    lastDeliveredLabel: nativeReminderDeliveredLabel ?? events?.lastDeliveredLabel ?? null,
     lastAdhanResult: nativeAdhanResult ?? events?.lastAdhanResult ?? null,
     rebootRestorationStatus: android ? 'configured' : 'unknown',
     fallbackUsed: Boolean(meta?.fallbackUsed),
@@ -2173,6 +2418,192 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
     pushTokenPreview: token ? `${token.slice(0, 10)}…${token.slice(-6)}` : null,
     pushStatus,
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/*  Actual Stored Native Schedule (read directly from SharedPreferences)      */
+/* -------------------------------------------------------------------------- */
+
+const LS_RUN_NATIVE_SYNC_META_KEY = 'yaqeen_last_run_native_sync_meta_v1';
+
+export interface NativeStoredScheduleEntry {
+  atMs: number;
+  kind: string;
+  title: string;
+  channelId: string;
+  source: 'adhan_prefs' | 'reminder_prefs';
+}
+
+export interface NativeStoredScheduleSnapshot {
+  available: boolean;
+  reason?: string;
+  nowMs: number;
+  canExactAlarms: boolean | null;
+  adhanAutoPlay: boolean;
+  adhanStoredTotal: number;
+  adhanFutureCount: number;
+  adhanPastCount: number;
+  adhanLastScheduledCount: number;
+  adhanLastError: string | null;
+  remindersStoredTotal: number;
+  remindersFutureCount: number;
+  remindersPastCount: number;
+  remindersLastScheduledCount: number;
+  remindersLastSyncAt: number | null;
+  remindersLastError: string | null;
+  storedTotal: number;
+  futureCount: number;
+  pastCount: number;
+  lastRunNativeSyncAt: number | null;
+  lastRunNativeSyncCount: number | null;
+  lastRunNativeSyncError: string | null;
+  upcomingTop10: NativeStoredScheduleEntry[];
+  latestPastItem: NativeStoredScheduleEntry | null;
+}
+
+export function recordRunNativeSync(scheduledCount: number, errorMsg?: string | null): void {
+  const safeCount = Math.max(0, Math.floor(Number.isFinite(scheduledCount) ? scheduledCount : 0));
+  const safeErr = errorMsg ? String(errorMsg).slice(0, 180) : '';
+  writeLocalJson(LS_RUN_NATIVE_SYNC_META_KEY, {
+    at: Date.now(),
+    count: safeCount,
+    error: safeErr,
+  });
+  if (!isAndroidNative()) return;
+  try {
+    const win = window as unknown as {
+      YaqeenNative?: { recordRunNativeSync?: (count: number, err: string) => void };
+    };
+    win.YaqeenNative?.recordRunNativeSync?.(safeCount, safeErr);
+  } catch {
+    // ignore bridge errors
+  }
+}
+
+/**
+ * Reads the exact SharedPreferences schedule JSON that YaqeenAdhanReceiver
+ * and NotificationReceiver restore from after reboot — never recalculates in JS.
+ */
+export async function getNativeStoredScheduleSnapshot(): Promise<NativeStoredScheduleSnapshot> {
+  const localSync = readLocalJson<{ at?: number; count?: number; error?: string }>(
+    LS_RUN_NATIVE_SYNC_META_KEY
+  );
+  const base: NativeStoredScheduleSnapshot = {
+    available: false,
+    nowMs: Date.now(),
+    canExactAlarms: null,
+    adhanAutoPlay: false,
+    adhanStoredTotal: 0,
+    adhanFutureCount: 0,
+    adhanPastCount: 0,
+    adhanLastScheduledCount: 0,
+    adhanLastError: null,
+    remindersStoredTotal: 0,
+    remindersFutureCount: 0,
+    remindersPastCount: 0,
+    remindersLastScheduledCount: 0,
+    remindersLastSyncAt: null,
+    remindersLastError: null,
+    storedTotal: 0,
+    futureCount: 0,
+    pastCount: 0,
+    lastRunNativeSyncAt: typeof localSync?.at === 'number' && localSync.at > 0 ? localSync.at : null,
+    lastRunNativeSyncCount: typeof localSync?.count === 'number' ? localSync.count : null,
+    lastRunNativeSyncError: localSync?.error ? localSync.error : null,
+    upcomingTop10: [],
+    latestPastItem: null,
+  };
+
+  if (!isAndroidNative()) {
+    return {
+      ...base,
+      reason: 'قراءة التخزين النيتف متاحة داخل تطبيق أندرويد فقط (وليس داخل المتصفح).',
+    };
+  }
+
+  const win = window as unknown as {
+    YaqeenNative?: {
+      getNativeStoredScheduleJson?: () => string;
+      canScheduleExactAlarms?: () => boolean;
+    };
+  };
+
+  if (typeof win.YaqeenNative?.getNativeStoredScheduleJson !== 'function') {
+    const exactFallback = await checkExactAlarmPermission().catch(() => 'unknown' as const);
+    return {
+      ...base,
+      canExactAlarms: exactFallback === 'granted' ? true : exactFallback === 'denied' ? false : null,
+      reason:
+        'نسخة التطبيق الحالية قديمة ولا تحتوي قارئ تخزين الـ Receiver الجديد. أعد بناء وتثبيت APK جديد لعرض الإشعارات المخزّنة فعلياً في SharedPreferences.',
+    };
+  }
+
+  try {
+    const raw = win.YaqeenNative.getNativeStoredScheduleJson();
+    const parsed = JSON.parse(raw || '{}') as Partial<NativeStoredScheduleSnapshot> & {
+      error?: string;
+    };
+    if (!parsed.available) {
+      return {
+        ...base,
+        reason: parsed.error || 'تعذّرت قراءة التخزين النيتف.',
+      };
+    }
+    const syncAtNative =
+      typeof parsed.lastRunNativeSyncAt === 'number' && parsed.lastRunNativeSyncAt > 0
+        ? parsed.lastRunNativeSyncAt
+        : null;
+    return {
+      available: true,
+      nowMs: typeof parsed.nowMs === 'number' ? parsed.nowMs : Date.now(),
+      canExactAlarms:
+        typeof parsed.canExactAlarms === 'boolean' ? parsed.canExactAlarms : null,
+      adhanAutoPlay: Boolean(parsed.adhanAutoPlay),
+      adhanStoredTotal: Number(parsed.adhanStoredTotal ?? 0),
+      adhanFutureCount: Number(parsed.adhanFutureCount ?? 0),
+      adhanPastCount: Number(parsed.adhanPastCount ?? 0),
+      adhanLastScheduledCount: Number(parsed.adhanLastScheduledCount ?? 0),
+      adhanLastError: parsed.adhanLastError ? String(parsed.adhanLastError) : null,
+      remindersStoredTotal: Number(parsed.remindersStoredTotal ?? 0),
+      remindersFutureCount: Number(parsed.remindersFutureCount ?? 0),
+      remindersPastCount: Number(parsed.remindersPastCount ?? 0),
+      remindersLastScheduledCount: Number(parsed.remindersLastScheduledCount ?? 0),
+      remindersLastSyncAt:
+        typeof parsed.remindersLastSyncAt === 'number' && parsed.remindersLastSyncAt > 0
+          ? parsed.remindersLastSyncAt
+          : null,
+      remindersLastError: parsed.remindersLastError ? String(parsed.remindersLastError) : null,
+      storedTotal: Number(parsed.storedTotal ?? 0),
+      futureCount: Number(parsed.futureCount ?? 0),
+      pastCount: Number(parsed.pastCount ?? 0),
+      lastRunNativeSyncAt: syncAtNative ?? base.lastRunNativeSyncAt,
+      lastRunNativeSyncCount:
+        syncAtNative !== null && typeof parsed.lastRunNativeSyncCount === 'number'
+          ? parsed.lastRunNativeSyncCount
+          : base.lastRunNativeSyncCount,
+      lastRunNativeSyncError:
+        syncAtNative !== null
+          ? parsed.lastRunNativeSyncError
+            ? String(parsed.lastRunNativeSyncError)
+            : null
+          : base.lastRunNativeSyncError,
+      upcomingTop10: Array.isArray(parsed.upcomingTop10)
+        ? parsed.upcomingTop10.filter(
+            (x): x is NativeStoredScheduleEntry =>
+              Boolean(x) && typeof x.atMs === 'number' && x.atMs > 0
+          )
+        : [],
+      latestPastItem:
+        parsed.latestPastItem && typeof parsed.latestPastItem.atMs === 'number'
+          ? parsed.latestPastItem
+          : null,
+    };
+  } catch (err) {
+    return {
+      ...base,
+      reason: err instanceof Error ? err.message : 'تعذّر تحليل بيانات التخزين النيتف.',
+    };
+  }
 }
 
 /* -------------------------------------------------------------------------- */
