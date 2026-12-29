@@ -309,3 +309,106 @@ export async function claimPushPeriodicSlotInFirestore(
   }
 }
 
+export const ONESIGNAL_SCHEDULES_COLLECTION = 'OneSignal_schedules';
+export const ONESIGNAL_FIRED_COLLECTION = 'OneSignal_fired';
+
+export async function loadOneSignalSchedulesFromFirestore(
+  maxCount: number
+): Promise<{ ok: boolean; items: Array<{ key: string; schedule: Record<string, unknown> }>; error?: string }> {
+  const db = getFirestoreDb();
+  if (!db) return { ok: false, items: [], error: 'Firestore client unavailable' };
+  try {
+    const snap = await db.collection(ONESIGNAL_SCHEDULES_COLLECTION).limit(maxCount).get();
+    const items: Array<{ key: string; schedule: Record<string, unknown> }> = [];
+    for (const doc of snap.docs) {
+      const data = doc.data() as { schedule?: unknown } | undefined;
+      if (data?.schedule && typeof data.schedule === 'object' && !Array.isArray(data.schedule)) {
+        items.push({ key: doc.id, schedule: data.schedule as Record<string, unknown> });
+      }
+    }
+    return { ok: true, items };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[firestore] load OneSignal_schedules failed: ${msg}`);
+    return { ok: false, items: [], error: msg };
+  }
+}
+
+export async function upsertOneSignalScheduleInFirestore(
+  key: string,
+  schedule: Record<string, unknown>
+): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !/^[a-f0-9]{64}$/.test(key)) return false;
+  try {
+    await db.collection(ONESIGNAL_SCHEDULES_COLLECTION).doc(key).set(
+      {
+        schedule,
+        updatedAt: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[firestore] upsert OneSignal_schedules failed: ${msg}`);
+    return false;
+  }
+}
+
+export async function deleteOneSignalScheduleFromFirestore(key: string): Promise<boolean> {
+  const db = getFirestoreDb();
+  if (!db || !/^[a-f0-9]{64}$/.test(key)) return false;
+  try {
+    await db.collection(ONESIGNAL_SCHEDULES_COLLECTION).doc(key).delete();
+    return true;
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[firestore] delete OneSignal_schedules failed: ${msg}`);
+    return false;
+  }
+}
+
+/**
+ * Atomically claims a OneSignal scheduled dedupe key in Firestore so multiple
+ * server instances or restarts never send the same notification twice.
+ */
+export async function claimOneSignalFiredKeyInFirestore(
+  dedupeKey: string
+): Promise<'claimed' | 'already_fired' | 'error'> {
+  const db = getFirestoreDb();
+  if (!db) return 'error';
+  const safeDocId = dedupeKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
+  if (!safeDocId) return 'error';
+  const ref = db.collection(ONESIGNAL_FIRED_COLLECTION).doc(safeDocId);
+  try {
+    await ref.create({
+      key: dedupeKey,
+      createdAtMs: Date.now(),
+      createdAt: FieldValue.serverTimestamp(),
+    });
+    return 'claimed';
+  } catch (err: unknown) {
+    const code = (err as { code?: number | string })?.code;
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 6 || code === 'already-exists' || /ALREADY_EXISTS/i.test(msg)) {
+      return 'already_fired';
+    }
+    console.warn(`[firestore] claim OneSignal_fired failed: ${msg}`);
+    return 'error';
+  }
+}
+
+export async function releaseOneSignalFiredKeyInFirestore(dedupeKey: string): Promise<void> {
+  const db = getFirestoreDb();
+  if (!db) return;
+  const safeDocId = dedupeKey.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 140);
+  if (!safeDocId) return;
+  try {
+    await db.collection(ONESIGNAL_FIRED_COLLECTION).doc(safeDocId).delete();
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+

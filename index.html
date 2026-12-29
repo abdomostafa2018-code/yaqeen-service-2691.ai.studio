@@ -83,11 +83,18 @@
     <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
     <script>
       window.OneSignalDeferred = window.OneSignalDeferred || [];
-      OneSignalDeferred.push(async function(OneSignal) {
-        await OneSignal.init({
-          appId: "6f4d8e5a-5d91-41d5-b936-a90d0794d3db",
+      (function () {
+        var cap = window.Capacitor;
+        var isNative = Boolean(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform());
+        if (isNative) return;
+        OneSignalDeferred.push(async function (OneSignal) {
+          await OneSignal.init({
+            appId: "6f4d8e5a-5d91-41d5-b936-a90d0794d3db",
+            serviceWorkerPath: "/OneSignalSDKWorker.js",
+            serviceWorkerParam: { scope: "/push/onesignal/" },
+          });
         });
-      });
+      })();
     </script>
   </head>
   <body class="bg-[#F8F6F1] text-[#181A18] dark:bg-[#0B110F] dark:text-[#EFECE6] antialiased selection:bg-[#14533C]/20 selection:text-[#14533C] dark:selection:bg-[#34A87E]/25 dark:selection:text-[#D4EFE3]">

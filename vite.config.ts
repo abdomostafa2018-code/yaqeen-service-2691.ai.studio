@@ -61,9 +61,10 @@ export default defineConfig(() => {
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           globPatterns: ['**/*.{js,css,html,ico,svg,woff2}'],
+          globIgnores: ['**/OneSignalSDKWorker.js', '**/sw-notifications.js'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/sitemap\.xml$/, /^\/robots\.txt$/, /^\/OneSignalSDKWorker\.js$/],
           runtimeCaching: [
             {
               urlPattern: /\/(?:apple-touch-icon|pwa-[^/]+)\.png(?:\?.*)?$/i,

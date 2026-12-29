@@ -12,13 +12,18 @@ import { ISTIGHFAR_PHRASES, QURANIC_NAFAHAT, SALAWAT_PHRASES } from './src/data/
 import type { CalculationMethodId } from './src/types.ts';
 import {
   checkFirestoreConnection,
+  claimOneSignalFiredKeyInFirestore,
   claimPushFiredKeyInFirestore,
   claimPushPeriodicSlotInFirestore,
+  deleteOneSignalScheduleFromFirestore,
   deletePushSubFromFirestore,
   getPushSubStatusInFirestore,
   isFirestoreStoreEnabled,
+  loadOneSignalSchedulesFromFirestore,
   loadPushSubsFromFirestore,
+  releaseOneSignalFiredKeyInFirestore,
   saveContactMessageToFirestore,
+  upsertOneSignalScheduleInFirestore,
   upsertPushSubToFirestore,
 } from './server/firestoreStore.ts';
 
@@ -483,13 +488,35 @@ function inferIanaTimezoneForPrefs(prefs: PushPrefs): string | undefined {
   return undefined;
 }
 
+interface PushSendResult {
+  ok: boolean;
+  retried: boolean;
+  removedExpired: boolean;
+  statusCode?: number;
+  error?: string;
+}
+
+async function sleepMs(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function sendWebPushPayload(
   subKey: string,
   sub: webpush.PushSubscription,
   payload: Record<string, unknown>,
   deliveryOptions?: { urgency?: 'very-low' | 'low' | 'normal' | 'high'; ttlSeconds?: number }
 ): Promise<boolean> {
-  if (!vapidReady) return false;
+  const res = await sendWebPushPayloadDetailed(subKey, sub, payload, deliveryOptions);
+  return res.ok;
+}
+
+async function sendWebPushPayloadDetailed(
+  subKey: string,
+  sub: webpush.PushSubscription,
+  payload: Record<string, unknown>,
+  deliveryOptions?: { urgency?: 'very-low' | 'low' | 'normal' | 'high'; ttlSeconds?: number }
+): Promise<PushSendResult> {
+  if (!vapidReady) return { ok: false, retried: false, removedExpired: false, error: 'vapid-not-ready' };
   const isHighPriority =
     deliveryOptions?.urgency === 'high' ||
     Boolean(payload.playAdhan) ||
@@ -513,31 +540,46 @@ async function sendWebPushPayload(
         : crypto.randomUUID(),
     ...payload,
   };
+  let endpointHost = 'unknown';
   try {
-    await webpush.sendNotification(sub, JSON.stringify(enrichedPayload), {
-      TTL: ttlSeconds,
-      urgency,
-      headers: {
-        Urgency: urgency,
-      },
-    });
-    return true;
-  } catch (err: unknown) {
-    const status = (err as { statusCode?: number })?.statusCode;
-    const msg = err instanceof Error ? err.message : String(err);
-    let endpointHost = 'unknown';
-    try {
-      endpointHost = new URL(sub.endpoint).hostname;
-    } catch {
-      // ignore
-    }
-    console.warn(`[push] send failed (host=${endpointHost}, status=${status ?? 'unknown'}): ${msg}`);
-    if (status === 404 || status === 410) {
-      pushSubscribers.delete(subKey);
-      await removePushSub(subKey);
-    }
-    return false;
+    endpointHost = new URL(sub.endpoint).hostname;
+  } catch {
+    // ignore
   }
+  const encoded = JSON.stringify(enrichedPayload);
+  let retried = false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt === 1) {
+      retried = true;
+      await sleepMs(600);
+    }
+    try {
+      await webpush.sendNotification(sub, encoded, {
+        TTL: ttlSeconds,
+        urgency,
+        headers: {
+          Urgency: urgency,
+        },
+      });
+      return { ok: true, retried, removedExpired: false };
+    } catch (err: unknown) {
+      const status = (err as { statusCode?: number })?.statusCode;
+      const msg = err instanceof Error ? err.message : String(err);
+      if (status === 404 || status === 410) {
+        console.warn(`[push] removing expired sub (host=${endpointHost}, status=${status})`);
+        pushSubscribers.delete(subKey);
+        await removePushSub(subKey);
+        return { ok: false, retried, removedExpired: true, statusCode: status, error: `HTTP ${status}` };
+      }
+      const isTransient = !status || status === 429 || (status >= 500 && status <= 599);
+      if (isTransient && attempt === 0) {
+        continue;
+      }
+      console.warn(`[push] send failed (host=${endpointHost}, status=${status ?? 'unknown'}, retried=${retried}): ${msg}`);
+      return { ok: false, retried, removedExpired: false, statusCode: status, error: msg.slice(0, 160) };
+    }
+  }
+  return { ok: false, retried, removedExpired: false, error: 'exhausted-retries' };
 }
 
 const SYSTEM_INSTRUCTION = `أنت "يقين"، مساعد معرفي إسلامي رصين وموثوق باللغة العربية الفصحى المبسّطة واللطيفة.
@@ -697,17 +739,29 @@ let isTickRunning = false;
 async function checkServerPushReminders(): Promise<{
   checkedSubscribers: number;
   notificationsQueued: number;
+  sent: number;
+  failed: number;
+  retried: number;
+  removedExpired: number;
   skippedOverlap: boolean;
 }> {
   if (isTickRunning) {
-    return { checkedSubscribers: 0, notificationsQueued: 0, skippedOverlap: true };
+    return {
+      checkedSubscribers: 0,
+      notificationsQueued: 0,
+      sent: 0,
+      failed: 0,
+      retried: 0,
+      removedExpired: 0,
+      skippedOverlap: true,
+    };
   }
   isTickRunning = true;
   let checkedSubscribers = 0;
   let notificationsQueued = 0;
   const dirtySubKeys = new Set<string>();
-  const urgentPrayerTasks: Array<Promise<boolean>> = [];
-  const otherSendTasks: Array<Promise<boolean>> = [];
+  const urgentPrayerTasks: Array<Promise<PushSendResult>> = [];
+  const otherSendTasks: Array<Promise<PushSendResult>> = [];
   const useFirestore = isFirestoreStoreEnabled();
 
   try {
@@ -822,7 +876,7 @@ async function checkServerPushReminders(): Promise<{
             const tag = `yaqeen-prayer-${pk}-${dateKey}`;
             // Dispatch immediately with high urgency & tight TTL (never wait behind periodic/other subscribers)
             urgentPrayerTasks.push(
-              sendWebPushPayload(
+              sendWebPushPayloadDetailed(
                 subKey,
                 subscription,
                 {
@@ -866,7 +920,7 @@ async function checkServerPushReminders(): Promise<{
               notificationsQueued += 1;
               const nid = `${dateKey}-prayer10-${pk}-${crypto.randomUUID().slice(0, 8)}`;
               urgentPrayerTasks.push(
-                sendWebPushPayload(
+                sendWebPushPayloadDetailed(
                   subKey,
                   subscription,
                   {
@@ -899,7 +953,7 @@ async function checkServerPushReminders(): Promise<{
         notificationsQueued += 1;
         const phrase = SALAWAT_PHRASES[Math.floor(Math.random() * SALAWAT_PHRASES.length)];
         otherSendTasks.push(
-          sendWebPushPayload(subKey, subscription, {
+          sendWebPushPayloadDetailed(subKey, subscription, {
             title: 'صلِّ على محمد ﷺ',
             body: phrase,
             tag: `yaqeen-salawat-${nowUtcMs}`,
@@ -921,7 +975,7 @@ async function checkServerPushReminders(): Promise<{
         notificationsQueued += 1;
         const phrase = ISTIGHFAR_PHRASES[Math.floor(Math.random() * ISTIGHFAR_PHRASES.length)];
         otherSendTasks.push(
-          sendWebPushPayload(subKey, subscription, {
+          sendWebPushPayloadDetailed(subKey, subscription, {
             title: 'ذكر واستغفار وتسبيح',
             body: phrase,
             tag: `yaqeen-istighfar-${nowUtcMs}`,
@@ -941,7 +995,7 @@ async function checkServerPushReminders(): Promise<{
         notificationsQueued += 1;
         const v = QURANIC_NAFAHAT[Math.floor(Math.random() * QURANIC_NAFAHAT.length)];
         otherSendTasks.push(
-          sendWebPushPayload(subKey, subscription, {
+          sendWebPushPayloadDetailed(subKey, subscription, {
             title: `نفحات قرآنية · ${v.source}`,
             body: `﴿ ${v.text} ﴾ — ${v.reflection}`,
             tag: `yaqeen-nafaha-${nowUtcMs}`,
@@ -953,13 +1007,20 @@ async function checkServerPushReminders(): Promise<{
       }
       if (subDeletedInFirestore) continue;
 
-      // Daily Scheduled Islamic Reminders
+      // Daily Scheduled Islamic Reminders (with 2-minute catch-up window so delayed cron never drops an alert)
+      const isWithinDailyWindow = (targetHhmm: string, windowMins = 2) => {
+        const [th, tm] = targetHhmm.split(':').map(Number);
+        if (!Number.isFinite(th) || !Number.isFinite(tm)) return false;
+        const targetMin = th * 60 + tm;
+        const diff = minutesSince(minsNow, targetMin);
+        return diff >= 0 && diff <= windowMins;
+      };
       const sendOnce = async (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
-        const dKey = `${dateKey}-${hhmm}-${keySuffix}`;
+        const dKey = `${dateKey}-daily-${keySuffix}`;
         if (!(await tryClaimFiredKey(dKey))) return;
         notificationsQueued += 1;
         otherSendTasks.push(
-          sendWebPushPayload(subKey, subscription, {
+          sendWebPushPayloadDetailed(subKey, subscription, {
             title,
             body,
             tag: `${tag}-${dateKey}`,
@@ -970,7 +1031,7 @@ async function checkServerPushReminders(): Promise<{
         );
       };
 
-      if (prefs.morningAdhkarEnabled && hhmm === prefs.morningAdhkarTime) {
+      if (prefs.morningAdhkarEnabled && isWithinDailyWindow(prefs.morningAdhkarTime)) {
         await sendOnce('morning-adhkar', 'أذكار الصباح', 'ابدأ يومك بحصن الله وبركته — افتح أذكار الصباح.', 'general', 'yaqeen-morning');
       }
       if (!subDeletedInFirestore && prefs.eveningAdhkarEnabled) {
@@ -985,7 +1046,7 @@ async function checkServerPushReminders(): Promise<{
           if (await tryClaimFiredKey(eveningDedupe)) {
             notificationsQueued += 1;
             otherSendTasks.push(
-              sendWebPushPayload(subKey, subscription, {
+              sendWebPushPayloadDetailed(subKey, subscription, {
                 title: 'أذكار المساء',
                 body: 'حان وقت أذكار المساء لتحفظ بها ليلتك بإذن الله.',
                 tag: `yaqeen-evening-${dateKey}`,
@@ -997,30 +1058,51 @@ async function checkServerPushReminders(): Promise<{
           }
         }
       }
-      if (!subDeletedInFirestore && prefs.wirdEnabled && hhmm === prefs.wirdTime) {
+      if (!subDeletedInFirestore && prefs.wirdEnabled && isWithinDailyWindow(prefs.wirdTime)) {
         await sendOnce('wird', 'الورد اليومي من القرآن', 'لا تجعل يومك يمضي بلا تلاوة ولو آيات يسيرة.', 'nafaha', 'yaqeen-wird');
       }
-      if (!subDeletedInFirestore && prefs.qiyamEnabled && hhmm === prefs.qiyamTime) {
+      if (!subDeletedInFirestore && prefs.qiyamEnabled && isWithinDailyWindow(prefs.qiyamTime)) {
         await sendOnce('qiyam', 'قيام الليل والوتر', 'الثلث الأخير من الليل وقت استجابة الدعاء والاستغفار.', 'general', 'yaqeen-qiyam');
       }
-      if (!subDeletedInFirestore && prefs.sadaqahEnabled && hhmm === prefs.sadaqahTime) {
+      if (!subDeletedInFirestore && prefs.sadaqahEnabled && isWithinDailyWindow(prefs.sadaqahTime)) {
         await sendOnce('sadaqah', 'الصدقة والأثر الطيب', 'ما نقصت صدقة من مال — تصدق اليوم ولو بشق تمرة.', 'general', 'yaqeen-sadaqah');
       }
-      if (!subDeletedInFirestore && prefs.fridayEnabled && dayOfWeek === 5 && hhmm === '10:00') {
+      if (!subDeletedInFirestore && prefs.fridayEnabled && dayOfWeek === 5 && isWithinDailyWindow('10:00')) {
         await sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
       }
     }
     if (!useFirestore && dirtySubKeys.size > 0) {
       savePushSubscribersNow();
     }
+    let sent = 0;
+    let failed = 0;
+    let retried = 0;
+    let removedExpired = 0;
+    const collect = (settled: PromiseSettledResult<PushSendResult>[]) => {
+      for (const s of settled) {
+        if (s.status === 'fulfilled') {
+          if (s.value.ok) sent += 1;
+          else failed += 1;
+          if (s.value.retried) retried += 1;
+          if (s.value.removedExpired) removedExpired += 1;
+        } else {
+          failed += 1;
+        }
+      }
+    };
     // Always await urgent prayer/pre-Adhan pushes FIRST with zero delay
     if (urgentPrayerTasks.length > 0) {
-      await Promise.allSettled(urgentPrayerTasks);
+      collect(await Promise.allSettled(urgentPrayerTasks));
     }
     if (otherSendTasks.length > 0) {
-      await Promise.allSettled(otherSendTasks);
+      collect(await Promise.allSettled(otherSendTasks));
     }
-    return { checkedSubscribers, notificationsQueued, skippedOverlap: false };
+    if (notificationsQueued > 0) {
+      console.log(
+        `[push] tick summary: checked=${checkedSubscribers} queued=${notificationsQueued} sent=${sent} failed=${failed} retried=${retried} removedExpired=${removedExpired}`
+      );
+    }
+    return { checkedSubscribers, notificationsQueued, sent, failed, retried, removedExpired, skippedOverlap: false };
   } finally {
     isTickRunning = false;
   }
@@ -1172,51 +1254,64 @@ async function sendOneSignalNotification(
   }
 
   const authScheme = cfg.restApiKey.startsWith('os_v2_') ? 'Key' : 'Basic';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 8000);
-  try {
-    const resp = await fetch('https://api.onesignal.com/notifications', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        Authorization: `${authScheme} ${cfg.restApiKey}`,
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    const json = (await resp.json().catch(() => ({}))) as {
-      id?: string;
-      errors?: unknown;
-    };
-    if (!resp.ok) {
-      const errDetail = Array.isArray(json.errors)
-        ? json.errors.join('، ')
-        : typeof json.errors === 'object' && json.errors !== null
-        ? JSON.stringify(json.errors).slice(0, 200)
-        : `HTTP ${resp.status}`;
-      console.warn(`[onesignal] send failed (status=${resp.status}): ${errDetail}`);
-      return {
-        ok: false,
-        status: resp.status,
-        error: `رفض OneSignal الطلب (${resp.status}): ${errDetail}`,
-      };
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    if (attempt === 1) {
+      await sleepMs(700);
     }
-    if (!json.id) {
-      const errDetail = Array.isArray(json.errors) ? json.errors.join('، ') : 'لا يوجد مشترك مطابق.';
-      return {
-        ok: false,
-        status: resp.status,
-        error: `لم يُرسَل الإشعار إلى أي جهاز: ${errDetail}`,
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const resp = await fetch('https://api.onesignal.com/notifications', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json; charset=utf-8',
+          Authorization: `${authScheme} ${cfg.restApiKey}`,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        id?: string;
+        errors?: unknown;
       };
+      if (!resp.ok) {
+        const isTransient = resp.status === 429 || (resp.status >= 500 && resp.status <= 599);
+        if (isTransient && attempt === 0) {
+          continue;
+        }
+        const errDetail = Array.isArray(json.errors)
+          ? json.errors.join('، ')
+          : typeof json.errors === 'object' && json.errors !== null
+          ? JSON.stringify(json.errors).slice(0, 200)
+          : `HTTP ${resp.status}`;
+        console.warn(`[onesignal] send failed (status=${resp.status}): ${errDetail}`);
+        return {
+          ok: false,
+          status: resp.status,
+          error: `رفض OneSignal الطلب (${resp.status}): ${errDetail}`,
+        };
+      }
+      if (!json.id) {
+        const errDetail = Array.isArray(json.errors) ? json.errors.join('، ') : 'لا يوجد مشترك مطابق.';
+        return {
+          ok: false,
+          status: resp.status,
+          error: `لم يُرسَل الإشعار إلى أي جهاز: ${errDetail}`,
+        };
+      }
+      return { ok: true, id: json.id, status: resp.status };
+    } catch (err) {
+      if (attempt === 0) {
+        continue;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn(`[onesignal] network error: ${msg}`);
+      return { ok: false, error: `تعذّر الوصول إلى خادم OneSignal: ${msg}` };
+    } finally {
+      clearTimeout(timer);
     }
-    return { ok: true, id: json.id, status: resp.status };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn(`[onesignal] network error: ${msg}`);
-    return { ok: false, error: `تعذّر الوصول إلى خادم OneSignal: ${msg}` };
-  } finally {
-    clearTimeout(timer);
   }
+  return { ok: false, error: 'تعذّر إرسال إشعار OneSignal بعد إعادة المحاولة.' };
 }
 
 // Allow Capacitor native WebView origins on /api/onesignal/* (never wildcard CORS)
@@ -1405,7 +1500,46 @@ function saveOneSignalSchedules(): void {
 
 loadOneSignalSchedules();
 
-app.post('/api/onesignal/register-schedule', (req, res) => {
+async function loadOneSignalSchedulesAll(): Promise<void> {
+  if (isFirestoreStoreEnabled()) {
+    const res = await loadOneSignalSchedulesFromFirestore(MAX_ONESIGNAL_SCHEDULES);
+    if (res.ok) {
+      oneSignalActiveSchedules.clear();
+      for (const item of res.items) {
+        const sched = item.schedule as Partial<ActiveOneSignalSchedule>;
+        if (sched.cityId && VALID_CITY_IDS.has(sched.cityId)) {
+          oneSignalActiveSchedules.set(item.key, sched as ActiveOneSignalSchedule);
+        }
+      }
+      console.log(`[firestore] loaded ${oneSignalActiveSchedules.size} OneSignal schedule(s).`);
+      return;
+    }
+  }
+  loadOneSignalSchedules();
+}
+
+let lastOneSignalFsSyncMs = 0;
+async function syncOneSignalSchedulesFromFirestoreIfStale(): Promise<void> {
+  if (!isFirestoreStoreEnabled()) return;
+  const now = Date.now();
+  if (lastOneSignalFsSyncMs > 0 && now - lastOneSignalFsSyncMs < FIRESTORE_SYNC_INTERVAL_MS) return;
+  const res = await loadOneSignalSchedulesFromFirestore(MAX_ONESIGNAL_SCHEDULES);
+  if (!res.ok) return;
+  lastOneSignalFsSyncMs = now;
+  const nextKeys = new Set<string>();
+  for (const item of res.items) {
+    const sched = item.schedule as Partial<ActiveOneSignalSchedule>;
+    if (sched.cityId && VALID_CITY_IDS.has(sched.cityId)) {
+      nextKeys.add(item.key);
+      oneSignalActiveSchedules.set(item.key, sched as ActiveOneSignalSchedule);
+    }
+  }
+  for (const existingKey of Array.from(oneSignalActiveSchedules.keys())) {
+    if (!nextKeys.has(existingKey)) oneSignalActiveSchedules.delete(existingKey);
+  }
+}
+
+app.post('/api/onesignal/register-schedule', async (req, res) => {
   const body = req.body as {
     subscriptionId?: unknown;
     tags?: unknown;
@@ -1420,10 +1554,25 @@ app.post('/api/onesignal/register-schedule', (req, res) => {
     return;
   }
   const key = hashEndpoint(`onesignal:${subId}`);
+  // Android native uses local AlarmManager for all scheduled prayers/adhkar — exclude it from duplicate server cron pushes.
+  if (tags.app_platform === 'android') {
+    oneSignalActiveSchedules.delete(key);
+    if (isFirestoreStoreEnabled()) {
+      await deleteOneSignalScheduleFromFirestore(key);
+    } else {
+      saveOneSignalSchedules();
+    }
+    res.json({ ok: true, active: false, skippedReason: 'android_uses_local_alarm_manager' });
+    return;
+  }
   const masterEnabled = tags.master_enabled === 'true';
   if (!masterEnabled) {
     oneSignalActiveSchedules.delete(key);
-    saveOneSignalSchedules();
+    if (isFirestoreStoreEnabled()) {
+      await deleteOneSignalScheduleFromFirestore(key);
+    } else {
+      saveOneSignalSchedules();
+    }
     res.json({ ok: true, active: false });
     return;
   }
@@ -1468,73 +1617,132 @@ app.post('/api/onesignal/register-schedule', (req, res) => {
 
   if (oneSignalActiveSchedules.size >= MAX_ONESIGNAL_SCHEDULES && !oneSignalActiveSchedules.has(key)) {
     const oldestKey = oneSignalActiveSchedules.keys().next().value;
-    if (oldestKey) oneSignalActiveSchedules.delete(oldestKey);
+    if (oldestKey) {
+      oneSignalActiveSchedules.delete(oldestKey);
+      if (isFirestoreStoreEnabled()) {
+        await deleteOneSignalScheduleFromFirestore(oldestKey);
+      }
+    }
   }
   oneSignalActiveSchedules.set(key, entry);
+  if (isFirestoreStoreEnabled()) {
+    const saved = await upsertOneSignalScheduleInFirestore(key, entry as unknown as Record<string, unknown>);
+    if (!saved) saveOneSignalSchedules();
+    res.json({ ok: true, active: true, persisted: saved, storeMode: saved ? 'firestore' : 'file' });
+    return;
+  }
   saveOneSignalSchedules();
-  res.json({ ok: true, active: true });
+  res.json({ ok: true, active: true, persisted: true, storeMode: 'file' });
 });
 
-// Tag-based OneSignal scheduled dispatcher (runs once per minute safely when REST key is configured)
-const oneSignalFiredKeys = new Set<string>();
+// Tag-based OneSignal scheduled dispatcher (Web/PWA only — never duplicates Android AlarmManager alerts).
+// Uses timestamp-based 36h pruning so Africa/Cairo midnight never wipes today's dedupe keys.
+const oneSignalFiredKeys = new Map<string, number>();
 let lastOneSignalTickMinute = '';
 let isOneSignalTickRunning = false;
 
-function pruneOneSignalFiredKeys(keepDatePrefix: string): void {
-  if (oneSignalFiredKeys.size < 2000) return;
-  for (const key of Array.from(oneSignalFiredKeys)) {
-    if (!key.startsWith(keepDatePrefix)) {
+function pruneOneSignalFiredKeys(nowUtcMs: number): void {
+  const cutoff = nowUtcMs - 36 * 3600_000;
+  for (const [key, ts] of Array.from(oneSignalFiredKeys.entries())) {
+    if (ts < cutoff) {
       oneSignalFiredKeys.delete(key);
     }
+  }
+  while (oneSignalFiredKeys.size > 4000) {
+    const oldest = oneSignalFiredKeys.keys().next().value;
+    if (!oldest) break;
+    oneSignalFiredKeys.delete(oldest);
   }
 }
 
 async function checkOneSignalScheduledReminders(): Promise<{
   skipped: boolean;
   dispatched: number;
+  sent: number;
+  failed: number;
   reason?: string;
 }> {
   const cfg = getOneSignalConfig();
   if (!cfg.configured) {
-    return { skipped: true, dispatched: 0, reason: 'ONESIGNAL_REST_API_KEY unset' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'ONESIGNAL_REST_API_KEY unset' };
+  }
+  if (isFirestoreStoreEnabled()) {
+    await syncOneSignalSchedulesFromFirestoreIfStale();
   }
   if (oneSignalActiveSchedules.size === 0) {
-    return { skipped: true, dispatched: 0, reason: 'no_active_schedules' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'no_active_schedules' };
   }
   if (isOneSignalTickRunning) {
-    return { skipped: true, dispatched: 0, reason: 'overlap' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'overlap' };
   }
 
   const nowUtcDate = new Date();
+  const nowUtcMs = nowUtcDate.getTime();
   const minuteBucket = nowUtcDate.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
   if (minuteBucket === lastOneSignalTickMinute) {
-    return { skipped: true, dispatched: 0, reason: 'same_minute' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'same_minute' };
   }
   lastOneSignalTickMinute = minuteBucket;
   isOneSignalTickRunning = true;
 
   let dispatched = 0;
-  const tasks: Promise<unknown>[] = [];
+  let sent = 0;
+  let failed = 0;
+  const useFirestore = isFirestoreStoreEnabled();
+  const tasks: Promise<void>[] = [];
   const queueTagPush = (
     dedupeKey: string,
     input: Omit<OneSignalSendInput, 'idempotencyKey'>
   ) => {
     if (oneSignalFiredKeys.has(dedupeKey)) return;
-    oneSignalFiredKeys.add(dedupeKey);
+    oneSignalFiredKeys.set(dedupeKey, nowUtcMs);
     dispatched += 1;
+    // Always exclude native Android devices from server-scheduled tag pushes to prevent duplicating AlarmManager.
+    const webOnlyFilters: OneSignalFilterEntry[] = [
+      ...(input.filters ?? []),
+      { field: 'tag', key: 'app_platform', relation: '!=', value: 'android' },
+    ];
     tasks.push(
-      sendOneSignalNotification({
-        ...input,
-        idempotencyKey: `yaqeen-${dedupeKey}`,
-      })
+      (async () => {
+        if (useFirestore) {
+          const claim = await claimOneSignalFiredKeyInFirestore(dedupeKey);
+          if (claim === 'already_fired') {
+            return;
+          }
+        }
+        const res = await sendOneSignalNotification({
+          ...input,
+          filters: webOnlyFilters,
+          idempotencyKey: `yaqeen-${dedupeKey}`,
+        });
+        if (res.ok) {
+          sent += 1;
+        } else {
+          failed += 1;
+          // Release dedupe key on transient network/5xx/429 failures so next tick retries safely
+          const isTransient = !res.status || res.status === 429 || (res.status >= 500 && res.status <= 599);
+          if (isTransient) {
+            oneSignalFiredKeys.delete(dedupeKey);
+            if (useFirestore) {
+              await releaseOneSignalFiredKeyInFirestore(dedupeKey);
+            }
+          }
+        }
+      })()
     );
   };
 
   try {
-    const utcDateKey = nowUtcDate.toISOString().slice(0, 10);
-    pruneOneSignalFiredKeys(utcDateKey);
+    pruneOneSignalFiredKeys(nowUtcMs);
 
     const prayerKeys = ['fajr', 'dhuhr', 'asr', 'maghrib', 'isha'] as const;
+    const minutesSince = (nowMin: number, target: number) => (nowMin - target + 1440) % 1440;
+    const isWithinWindow = (minsNow: number, targetHhmm: string, windowMins = 2) => {
+      const [th, tm] = targetHhmm.split(':').map(Number);
+      if (!Number.isFinite(th) || !Number.isFinite(tm)) return false;
+      const diff = minutesSince(minsNow, th * 60 + tm);
+      return diff >= 0 && diff <= windowMins;
+    };
     const schedulesByCity = new Map<string, ActiveOneSignalSchedule[]>();
     for (const s of oneSignalActiveSchedules.values()) {
       const list = schedulesByCity.get(s.cityId) ?? [];
@@ -1556,7 +1764,11 @@ async function checkOneSignalScheduledReminders(): Promise<{
         const pDate = times[pk];
         const pMin = pDate.getHours() * 60 + pDate.getMinutes();
 
-        if (minsNow === pMin && citySchedules.some((s) => s.prayersEnabled[pk] && s.prayerLeadMinutes === 0)) {
+        if (
+          minutesSince(minsNow, pMin) >= 0 &&
+          minutesSince(minsNow, pMin) <= 2 &&
+          citySchedules.some((s) => s.prayersEnabled[pk] && s.prayerLeadMinutes === 0)
+        ) {
           queueTagPush(`${dateKey}-${city.id}-adhan-${pk}`, {
             title: `الصلاة الآن · ${PRAYER_LABELS[pk]}`,
             body: `حان الآن موعد أذان ${PRAYER_LABELS[pk]} في ${city.name}`,
@@ -1575,7 +1787,8 @@ async function checkOneSignalScheduledReminders(): Promise<{
 
         const tenMinTarget = (pMin - 10 + 1440) % 1440;
         if (
-          minsNow === tenMinTarget &&
+          minutesSince(minsNow, tenMinTarget) >= 0 &&
+          minutesSince(minsNow, tenMinTarget) <= 2 &&
           citySchedules.some((s) => s.prayersEnabled[pk] && s.tenMinReminderEnabled && s.prayerLeadMinutes !== 10)
         ) {
           queueTagPush(`${dateKey}-${city.id}-tenmin-${pk}`, {
@@ -1599,7 +1812,7 @@ async function checkOneSignalScheduledReminders(): Promise<{
         );
         for (const lead of activeLeads) {
           const targetMin = (pMin - lead + 1440) % 1440;
-          if (minsNow === targetMin) {
+          if (minutesSince(minsNow, targetMin) >= 0 && minutesSince(minsNow, targetMin) <= 2) {
             queueTagPush(`${dateKey}-${city.id}-pre-${lead}-${pk}`, {
               title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
               body: `متبقي ${lead} دقائق على أذان ${PRAYER_LABELS[pk]} في ${city.name}`,
@@ -1618,9 +1831,14 @@ async function checkOneSignalScheduledReminders(): Promise<{
         }
       }
 
-      // 2) Morning Adhkar
-      if (citySchedules.some((s) => s.morningAdhkarTime === hhmm)) {
-        queueTagPush(`${dateKey}-${city.id}-morning-${hhmm}`, {
+      // 2) Morning Adhkar (2-min catch-up window)
+      const activeMorningTimes = new Set(
+        citySchedules
+          .map((s) => s.morningAdhkarTime)
+          .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+      );
+      for (const targetTime of activeMorningTimes) {
+        queueTagPush(`${dateKey}-${city.id}-morning-${targetTime}`, {
           title: 'أذكار الصباح',
           body: 'حصّن يومك الآن بقراءة أذكار الصباح والسكينة.',
           kind: 'dhikr',
@@ -1629,15 +1847,20 @@ async function checkOneSignalScheduledReminders(): Promise<{
             { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
             { field: 'tag', key: 'city_id', relation: '=', value: city.id },
             { field: 'tag', key: 'morning_adhkar_enabled', relation: '=', value: 'true' },
-            { field: 'tag', key: 'morning_adhkar_time', relation: '=', value: hhmm },
+            { field: 'tag', key: 'morning_adhkar_time', relation: '=', value: targetTime },
           ],
         });
       }
 
-      // 3) Evening Adhkar (only at/after Maghrib)
+      // 3) Evening Adhkar (only at/after Maghrib, 2-min catch-up window)
       const maghribMin = times.maghrib.getHours() * 60 + times.maghrib.getMinutes();
-      if (minsNow >= maghribMin && citySchedules.some((s) => s.eveningAdhkarTime === hhmm)) {
-        queueTagPush(`${dateKey}-${city.id}-evening-${hhmm}`, {
+      const activeEveningTimes = new Set(
+        citySchedules
+          .map((s) => s.eveningAdhkarTime)
+          .filter((t): t is string => Boolean(t && minsNow >= maghribMin && isWithinWindow(minsNow, t)))
+      );
+      for (const targetTime of activeEveningTimes) {
+        queueTagPush(`${dateKey}-${city.id}-evening-${targetTime}`, {
           title: 'أذكار المساء',
           body: 'حان وقت أذكار المساء لحفظك وطمأنينة قلبك.',
           kind: 'dhikr',
@@ -1646,14 +1869,19 @@ async function checkOneSignalScheduledReminders(): Promise<{
             { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
             { field: 'tag', key: 'city_id', relation: '=', value: city.id },
             { field: 'tag', key: 'evening_adhkar_enabled', relation: '=', value: 'true' },
-            { field: 'tag', key: 'evening_adhkar_time', relation: '=', value: hhmm },
+            { field: 'tag', key: 'evening_adhkar_time', relation: '=', value: targetTime },
           ],
         });
       }
 
-      // 4) Daily Wird, Qiyam, Sadaqah, Friday reminders
-      if (citySchedules.some((s) => s.wirdTime === hhmm)) {
-        queueTagPush(`${dateKey}-${city.id}-wird-${hhmm}`, {
+      // 4) Daily Wird, Qiyam, Sadaqah, Friday reminders (2-min catch-up window)
+      const activeWirdTimes = new Set(
+        citySchedules
+          .map((s) => s.wirdTime)
+          .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+      );
+      for (const targetTime of activeWirdTimes) {
+        queueTagPush(`${dateKey}-${city.id}-wird-${targetTime}`, {
           title: 'تذكير الورد القرآني',
           body: 'لا تنسَ وردك اليومي من كتاب الله ولو بصفحة واحدة.',
           kind: 'nafaha',
@@ -1662,13 +1890,18 @@ async function checkOneSignalScheduledReminders(): Promise<{
             { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
             { field: 'tag', key: 'city_id', relation: '=', value: city.id },
             { field: 'tag', key: 'wird_enabled', relation: '=', value: 'true' },
-            { field: 'tag', key: 'wird_time', relation: '=', value: hhmm },
+            { field: 'tag', key: 'wird_time', relation: '=', value: targetTime },
           ],
         });
       }
 
-      if (citySchedules.some((s) => s.qiyamTime === hhmm)) {
-        queueTagPush(`${dateKey}-${city.id}-qiyam-${hhmm}`, {
+      const activeQiyamTimes = new Set(
+        citySchedules
+          .map((s) => s.qiyamTime)
+          .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+      );
+      for (const targetTime of activeQiyamTimes) {
+        queueTagPush(`${dateKey}-${city.id}-qiyam-${targetTime}`, {
           title: 'قيام الليل والوتر',
           body: 'ركعتان في جوف الليل ودعوة صادقة قبل الفجر.',
           kind: 'general',
@@ -1677,13 +1910,18 @@ async function checkOneSignalScheduledReminders(): Promise<{
             { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
             { field: 'tag', key: 'city_id', relation: '=', value: city.id },
             { field: 'tag', key: 'qiyam_enabled', relation: '=', value: 'true' },
-            { field: 'tag', key: 'qiyam_time', relation: '=', value: hhmm },
+            { field: 'tag', key: 'qiyam_time', relation: '=', value: targetTime },
           ],
         });
       }
 
-      if (citySchedules.some((s) => s.sadaqahTime === hhmm)) {
-        queueTagPush(`${dateKey}-${city.id}-sadaqah-${hhmm}`, {
+      const activeSadaqahTimes = new Set(
+        citySchedules
+          .map((s) => s.sadaqahTime)
+          .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+      );
+      for (const targetTime of activeSadaqahTimes) {
+        queueTagPush(`${dateKey}-${city.id}-sadaqah-${targetTime}`, {
           title: 'تذكير الصدقة اليومية',
           body: 'تصدّق اليوم ولو بالقليل، فالصدقة تطفئ الخطيئة وتبارك في الرزق.',
           kind: 'general',
@@ -1692,14 +1930,19 @@ async function checkOneSignalScheduledReminders(): Promise<{
             { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
             { field: 'tag', key: 'city_id', relation: '=', value: city.id },
             { field: 'tag', key: 'sadaqah_enabled', relation: '=', value: 'true' },
-            { field: 'tag', key: 'sadaqah_time', relation: '=', value: hhmm },
+            { field: 'tag', key: 'sadaqah_time', relation: '=', value: targetTime },
           ],
         });
       }
 
       if (dayOfWeek === 5) {
-        if (citySchedules.some((s) => s.fridayKahfTime === hhmm)) {
-          queueTagPush(`${dateKey}-${city.id}-friday-kahf-${hhmm}`, {
+        const activeKahfTimes = new Set(
+          citySchedules
+            .map((s) => s.fridayKahfTime)
+            .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+        );
+        for (const targetTime of activeKahfTimes) {
+          queueTagPush(`${dateKey}-${city.id}-friday-kahf-${targetTime}`, {
             title: 'يوم الجمعة المبارك',
             body: 'لا تنسَ قراءة سورة الكهف، نور ما بين الجمعتين.',
             kind: 'nafaha',
@@ -1708,12 +1951,17 @@ async function checkOneSignalScheduledReminders(): Promise<{
               { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
               { field: 'tag', key: 'city_id', relation: '=', value: city.id },
               { field: 'tag', key: 'friday_enabled', relation: '=', value: 'true' },
-              { field: 'tag', key: 'friday_kahf_time', relation: '=', value: hhmm },
+              { field: 'tag', key: 'friday_kahf_time', relation: '=', value: targetTime },
             ],
           });
         }
-        if (citySchedules.some((s) => s.fridaySalawatTime === hhmm)) {
-          queueTagPush(`${dateKey}-${city.id}-friday-salawat-${hhmm}`, {
+        const activeFridaySalawat = new Set(
+          citySchedules
+            .map((s) => s.fridaySalawatTime)
+            .filter((t): t is string => Boolean(t && isWithinWindow(minsNow, t)))
+        );
+        for (const targetTime of activeFridaySalawat) {
+          queueTagPush(`${dateKey}-${city.id}-friday-salawat-${targetTime}`, {
             title: 'الصلاة على النبي ﷺ',
             body: 'أكثروا من الصلاة على النبي ﷺ في يوم الجمعة وليلتها.',
             kind: 'salawat',
@@ -1722,7 +1970,7 @@ async function checkOneSignalScheduledReminders(): Promise<{
               { field: 'tag', key: 'master_enabled', relation: '=', value: 'true' },
               { field: 'tag', key: 'city_id', relation: '=', value: city.id },
               { field: 'tag', key: 'friday_enabled', relation: '=', value: 'true' },
-              { field: 'tag', key: 'friday_salawat_time', relation: '=', value: hhmm },
+              { field: 'tag', key: 'friday_salawat_time', relation: '=', value: targetTime },
             ],
           });
         }
@@ -1833,8 +2081,11 @@ async function checkOneSignalScheduledReminders(): Promise<{
 
     if (tasks.length > 0) {
       await Promise.allSettled(tasks);
+      console.log(
+        `[onesignal] tick summary: dispatched=${dispatched} sent=${sent} failed=${failed}`
+      );
     }
-    return { skipped: false, dispatched };
+    return { skipped: false, dispatched, sent, failed };
   } finally {
     isOneSignalTickRunning = false;
   }
@@ -2325,6 +2576,7 @@ export class ErrorOverlay extends HTMLElement {}
               name === 'manifest.json' ||
               name === 'sw.js' ||
               name === 'sw-notifications.js' ||
+              name === 'onesignalsdkworker.js' ||
               name === 'registersw.js'
             ) {
               res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -2354,6 +2606,7 @@ export class ErrorOverlay extends HTMLElement {}
   }
 
   await loadPushSubscribers();
+  await loadOneSignalSchedulesAll();
   void checkServerPushReminders();
   void checkOneSignalScheduledReminders();
   setInterval(() => {

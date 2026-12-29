@@ -1295,8 +1295,8 @@ export default function App() {
               ? 'unsupported'
               : 'default'
           );
-          if (perms.local === 'granted') {
-            setPushActive(true);
+          if (perms.local !== 'granted') {
+            setPushActive(false);
           }
         });
       };
@@ -1368,26 +1368,14 @@ export default function App() {
         .then((sub) => {
           if (cancelled) return;
           if (sub || shouldForceCreate) {
-            if (sub) setPushActive(true);
             void syncPushSubscription(notifSettings, selectedCity, methodId, shouldForceCreate).then((r) => {
               if (cancelled) return;
-              if (r.ok) {
-                setPushActive(Boolean(r.subscription));
+              if (r.ok && r.subscription) {
+                setPushActive(true);
                 return;
               }
-              const fatalBrowserReasons = new Set([
-                'denied',
-                'permission',
-                'unsupported',
-                'insecure',
-                'sw-missing',
-                'not-subscribed',
-              ]);
-              if (r.reason && fatalBrowserReasons.has(r.reason)) {
-                setPushActive(false);
-              } else {
-                console.warn('[YaqeenPush] Background sync warning (keeping active subscription):', r.errorMessage || r.reason);
-              }
+              setPushActive(false);
+              console.warn('[YaqeenPush] Background sync failed (not marking active):', r.errorMessage || r.reason);
             });
           } else {
             setPushActive(false);
@@ -1462,8 +1450,8 @@ export default function App() {
           .then((res) => {
             if (res.permissionGranted) {
               setNotifPermission('granted');
-              setPushActive(true);
             }
+            setPushActive(Boolean(res.subscriptionId));
             return syncOneSignalUserTags(notifSettings, selectedCity, methodId);
           })
           .catch(() => undefined);
@@ -1972,10 +1960,11 @@ export default function App() {
           const granted = osGranted || nativePerms?.local === 'granted';
           if (granted) {
             setNotifPermission('granted');
-            setPushActive(true);
             await ensureYaqeenAndroidChannels().catch(() => undefined);
             await scheduleAndroidPrayerNotifications(nextSettings, selectedCity, methodId, { hijriOffset }).catch(() => undefined);
             await syncOneSignalUserTags(nextSettings, selectedCity, methodId);
+            const osId = await initOneSignalIfConfigured({ requestPermission: false }).catch(() => null);
+            setPushActive(Boolean(osId?.subscriptionId));
           } else if (nativePerms?.local === 'denied') {
             setNotifPermission('denied');
             setPushActive(false);

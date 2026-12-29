@@ -16,6 +16,10 @@ type WebOneSignalInstance = {
       id?: string | null;
       optedIn?: boolean;
       optIn?: () => Promise<void> | void;
+      addEventListener?: (
+        event: 'change',
+        listener: (ev: { current?: { id?: string | null; optedIn?: boolean } }) => void
+      ) => void;
     };
   };
   Notifications?: {
@@ -33,6 +37,7 @@ declare global {
 
 let oneSignalInitialized = false;
 let listenersAttached = false;
+let webListenersAttached = false;
 let latestPendingTags: Record<string, string> | null = null;
 let tagSyncChain: Promise<void> = Promise.resolve();
 
@@ -85,7 +90,6 @@ function attachNativeListenersOnce(): void {
     OneSignal.User.pushSubscription.addEventListener('change', (ev) => {
       if (ev?.current?.id && latestPendingTags) {
         void OneSignal.User.addTags(latestPendingTags).catch(() => undefined);
-        registerOneSignalScheduleOnServer(ev.current.id, latestPendingTags);
       }
     });
     OneSignal.Notifications.addEventListener('permissionChange', (granted) => {
@@ -98,6 +102,26 @@ function attachNativeListenersOnce(): void {
     });
   } catch {
     listenersAttached = false;
+  }
+}
+
+function attachWebListenersOnce(os: WebOneSignalInstance): void {
+  if (webListenersAttached || isNativePlatform()) return;
+  if (typeof os.User?.PushSubscription?.addEventListener !== 'function') return;
+  webListenersAttached = true;
+  try {
+    os.User.PushSubscription.addEventListener('change', (ev) => {
+      const subId = ev?.current?.id;
+      const optedIn = ev?.current?.optedIn;
+      if (subId && optedIn !== false && latestPendingTags) {
+        if (os.User?.addTags) {
+          void Promise.resolve(os.User.addTags(latestPendingTags)).catch(() => undefined);
+        }
+        registerOneSignalScheduleOnServer(subId, latestPendingTags);
+      }
+    });
+  } catch {
+    webListenersAttached = false;
   }
 }
 
@@ -182,25 +206,52 @@ export async function requestOneSignalPermission(): Promise<boolean> {
     }
   }
 
-  try {
-    if (typeof window !== 'undefined' && Array.isArray(window.OneSignalDeferred)) {
-      window.OneSignalDeferred.push(async (os) => {
-        try {
-          if (os.Notifications?.requestPermission) {
-            await os.Notifications.requestPermission();
+  return await new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (val: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    const timer = typeof window !== 'undefined' ? window.setTimeout(() => finish(false), 10_000) : null;
+    try {
+      if (typeof window !== 'undefined' && Array.isArray(window.OneSignalDeferred)) {
+        window.OneSignalDeferred.push(async (os) => {
+          try {
+            attachWebListenersOnce(os);
+            if (os.Notifications?.requestPermission) {
+              await os.Notifications.requestPermission();
+            }
+            const granted = Boolean(os.Notifications?.permission);
+            if (granted && os.User?.PushSubscription?.optIn) {
+              await os.User.PushSubscription.optIn();
+            }
+            if (granted && latestPendingTags && os.User?.addTags) {
+              await os.User.addTags(latestPendingTags);
+            }
+            if (granted && latestPendingTags) {
+              const subId = os.User?.PushSubscription?.id;
+              const optedIn = os.User?.PushSubscription?.optedIn;
+              if (subId && optedIn !== false) {
+                registerOneSignalScheduleOnServer(subId, latestPendingTags);
+              }
+            }
+            if (timer !== null) window.clearTimeout(timer);
+            finish(granted);
+          } catch {
+            if (timer !== null) window.clearTimeout(timer);
+            finish(false);
           }
-          if (os.User?.PushSubscription?.optIn) {
-            await os.User.PushSubscription.optIn();
-          }
-        } catch {
-          // ignore
-        }
-      });
+        });
+      } else {
+        if (timer !== null) window.clearTimeout(timer);
+        finish(false);
+      }
+    } catch {
+      if (timer !== null) window.clearTimeout(timer);
+      finish(false);
     }
-  } catch {
-    // ignore
-  }
-  return false;
+  });
 }
 
 /**
@@ -295,14 +346,24 @@ function registerOneSignalScheduleOnServer(
   tags: Record<string, string>
 ): void {
   if (!subscriptionId || subscriptionId.trim().length < 16) return;
+  // Android schedules prayers/adhkar locally via AlarmManager; do not register duplicate server cron pushes.
+  if (tags.app_platform === 'android') return;
   try {
     void fetch(resolveOneSignalApiUrl('/api/onesignal/register-schedule'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ subscriptionId: subscriptionId.trim(), tags }),
-    }).catch(() => undefined);
+    })
+      .then((res) => {
+        if (!res.ok) {
+          console.warn('[OneSignal] register-schedule failed with HTTP', res.status);
+        }
+      })
+      .catch((err) => {
+        console.warn('[OneSignal] register-schedule network error:', err instanceof Error ? err.message : err);
+      });
   } catch {
-    // ignore network failure; tags are already sent directly to OneSignal SDK
+    // ignore unexpected fetch setup error
   }
 }
 
@@ -328,8 +389,6 @@ export async function syncOneSignalUserTags(
           attachNativeListenersOnce();
         }
         await OneSignal.User.addTags(tags);
-        const subId = await OneSignal.User.pushSubscription.getIdAsync().catch(() => null);
-        registerOneSignalScheduleOnServer(subId, tags);
       } catch {
         // ignore transient SDK errors; tags remain buffered in latestPendingTags
       }
@@ -343,11 +402,16 @@ export async function syncOneSignalUserTags(
     if (typeof window !== 'undefined' && Array.isArray(window.OneSignalDeferred)) {
       window.OneSignalDeferred.push(async (os) => {
         try {
+          attachWebListenersOnce(os);
+          const webSubId = os.User?.PushSubscription?.id;
+          const optedIn = os.User?.PushSubscription?.optedIn;
           if (os.User?.addTags) {
             await os.User.addTags(tags);
           }
-          const webSubId = os.User?.PushSubscription?.id;
-          registerOneSignalScheduleOnServer(webSubId, tags);
+          // Only register for server-side scheduled web push when actually subscribed & opted in
+          if (webSubId && optedIn !== false) {
+            registerOneSignalScheduleOnServer(webSubId, tags);
+          }
         } catch {
           // ignore
         }
@@ -389,9 +453,30 @@ export async function getOneSignalSubscriptionId(waitMs = 0): Promise<string | n
 
   try {
     if (typeof window !== 'undefined') {
-      const directId = window.OneSignal?.User?.PushSubscription?.id;
-      if (typeof directId === 'string' && directId.trim()) {
-        return directId.trim();
+      const directSub = window.OneSignal?.User?.PushSubscription;
+      if (typeof directSub?.id === 'string' && directSub.id.trim() && directSub.optedIn !== false) {
+        return directSub.id.trim();
+      }
+      if (Array.isArray(window.OneSignalDeferred)) {
+        return await new Promise<string | null>((resolve) => {
+          let done = false;
+          const finish = (id: string | null) => {
+            if (done) return;
+            done = true;
+            resolve(id);
+          };
+          const timer = window.setTimeout(() => finish(null), Math.max(1200, waitMs));
+          window.OneSignalDeferred!.push((os) => {
+            attachWebListenersOnce(os);
+            const sub = os.User?.PushSubscription;
+            const id =
+              typeof sub?.id === 'string' && sub.id.trim() && sub.optedIn !== false
+                ? sub.id.trim()
+                : null;
+            window.clearTimeout(timer);
+            finish(id);
+          });
+        });
       }
     }
   } catch {
