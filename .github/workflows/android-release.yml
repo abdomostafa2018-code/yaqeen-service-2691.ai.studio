@@ -119,8 +119,11 @@ jobs:
           npm run build
           grep -rq "${ONESIGNAL_APP_ID}" dist/ || { echo "::error::OneSignal App ID missing from dist build!"; exit 1; }
           grep -rq "${VITE_API_BASE_URL}" dist/ || { echo "::error::VITE_API_BASE_URL missing from dist build!"; exit 1; }
-          test -f android/app/google-services.json || { echo "::error::Missing android/app/google-services.json!"; exit 1; }
-          echo "Verified: OneSignal App ID, VITE_API_BASE_URL, and android/app/google-services.json are present."
+          if [ -f android/app/google-services.json ]; then
+            echo "Verified: OneSignal App ID, VITE_API_BASE_URL, and optional android/app/google-services.json are present."
+          else
+            echo "::notice::Optional android/app/google-services.json not found — continuing without Firebase google-services plugin (local AlarmManager notifications do not require it)."
+          fi
 
       - name: Verify Service Worker parity & syntax (pre-sync)
         run: |
@@ -277,6 +280,31 @@ jobs:
             xml = xml.replace('</application>', adhanReceiver);
           }
 
+          if (!xml.includes('android:name=".NotificationReceiver"')) {
+            const notifReceiver = [
+              '        <receiver',
+              '            android:name=".NotificationReceiver"',
+              '            android:directBootAware="true"',
+              '            android:enabled="true"',
+              '            android:exported="false">',
+              '            <intent-filter>',
+              '                <action android:name="studio.yaqeen.app.ACTION_FIRE_REMINDER" />',
+              '                <action android:name="studio.yaqeen.app.ACTION_FIRE_TEST_60S" />',
+              '                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.BOOT_COMPLETED" />',
+              '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+              '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />',
+              '                <action android:name="android.intent.action.TIME_SET" />',
+              '                <action android:name="android.intent.action.TIMEZONE_CHANGED" />',
+              '                <action android:name="android.intent.action.DATE_CHANGED" />',
+              '                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />',
+              '            </intent-filter>',
+              '        </receiver>',
+              '    </application>',
+            ].join('\n');
+            xml = xml.replace('</application>', notifReceiver);
+          }
+
           if (!xml.includes('android:name=".YaqeenAdhanService"')) {
             const adhanService = [
               '        <service',
@@ -299,10 +327,10 @@ jobs:
           print("AndroidManifest.xml XML OK")
           PYEOF
 
-          for jf in MainActivity.java YaqeenNotificationChannels.java YaqeenChannelReceiver.java YaqeenAdhanScheduler.java YaqeenAdhanReceiver.java YaqeenAdhanService.java YaqeenNativeBridge.java; do
+          for jf in MainActivity.java YaqeenNotificationChannels.java YaqeenChannelReceiver.java YaqeenAdhanScheduler.java YaqeenAdhanReceiver.java YaqeenAdhanService.java YaqeenReminderScheduler.java NotificationReceiver.java YaqeenNativeBridge.java; do
             test -f "android/app/src/main/java/studio/yaqeen/app/$jf" || { echo "::error::Missing $jf"; exit 1; }
           done
-          echo "Verified all 7 native Java files exist."
+          echo "Verified all 9 native Java files exist."
 
       - name: Sync Capacitor Android project (npx cap sync android)
         run: npx cap sync android
