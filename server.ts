@@ -26,6 +26,23 @@ import {
   upsertOneSignalScheduleInFirestore,
   upsertPushSubToFirestore,
 } from './server/firestoreStore.ts';
+import {
+  checkUpstashConnection,
+  claimOneSignalFiredKeyInUpstash,
+  claimPushFiredKeyInUpstash,
+  claimPushPeriodicSlotInUpstash,
+  deleteOneSignalScheduleFromUpstash,
+  deletePushSubFromUpstash,
+  getPushSubStatusInUpstash,
+  getUpstashConfigSummary,
+  isUpstashStoreEnabled,
+  loadOneSignalSchedulesFromUpstash,
+  loadPushSubsFromUpstash,
+  releaseOneSignalFiredKeyInUpstash,
+  runUpstashSelfTest,
+  upsertOneSignalScheduleInUpstash,
+  upsertPushSubToUpstash,
+} from './server/upstashStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -346,8 +363,71 @@ function applyLoadedFirestoreSubs(items: Array<{
   lastFirestoreSyncFailureMs = 0;
 }
 
+type PushStoreMode = 'file' | 'firestore' | 'upstash';
+function getPushStoreMode(): PushStoreMode {
+  if (isUpstashStoreEnabled()) return 'upstash';
+  if (isFirestoreStoreEnabled()) return 'firestore';
+  return 'file';
+}
+
+let lastUpstashSyncMs = 0;
+let lastUpstashSyncFailureMs = 0;
+
+function applyLoadedRemoteSubs(items: Array<{
+  key: string;
+  subscription: webpush.PushSubscription;
+  prefs: Record<string, unknown>;
+  lastSalawatMs: number;
+  lastIstighfarMs: number;
+  lastNafahaMs: number;
+  firedKeys: string[];
+}>): void {
+  const now = Date.now();
+  const nextKeys = new Set<string>();
+  for (const item of items) {
+    const sub = validatePushSubscription(item.subscription);
+    if (!sub) continue;
+    nextKeys.add(item.key);
+    const prev = pushSubscribers.get(item.key);
+    const mergedFired = new Set<string>([
+      ...(prev ? Array.from(prev.firedKeys) : []),
+      ...item.firedKeys,
+    ]);
+    pushSubscribers.set(item.key, {
+      subscription: sub,
+      prefs: sanitizePrefs(item.prefs),
+      lastSalawatMs: Math.max(prev?.lastSalawatMs ?? 0, Number(item.lastSalawatMs) || now),
+      lastIstighfarMs: Math.max(prev?.lastIstighfarMs ?? 0, Number(item.lastIstighfarMs) || now),
+      lastNafahaMs: Math.max(prev?.lastNafahaMs ?? 0, Number(item.lastNafahaMs) || now),
+      firedKeys: mergedFired,
+    });
+  }
+  for (const existingKey of Array.from(pushSubscribers.keys())) {
+    if (!nextKeys.has(existingKey)) {
+      const upsertedAt = recentlyUpsertedMs.get(existingKey) ?? 0;
+      if (now - upsertedAt < 120_000) continue;
+      pushSubscribers.delete(existingKey);
+    }
+  }
+}
+
 async function loadPushSubscribers(): Promise<void> {
-  if (!isFirestoreStoreEnabled()) {
+  const mode = getPushStoreMode();
+  if (mode === 'upstash') {
+    const result = await loadPushSubsFromUpstash(MAX_PUSH_SUBSCRIBERS);
+    if (!result.ok) {
+      lastUpstashSyncFailureMs = Date.now();
+      console.warn('[upstash] falling back to local file cache on startup due to load error.');
+      loadPushSubscribersFromDisk();
+      return;
+    }
+    applyLoadedRemoteSubs(result.items);
+    lastUpstashSyncMs = Date.now();
+    lastUpstashSyncFailureMs = 0;
+    console.log(`[upstash] loaded ${pushSubscribers.size} push subscription(s) into memory cache.`);
+    return;
+  }
+  if (mode !== 'firestore') {
     loadPushSubscribersFromDisk();
     return;
   }
@@ -363,7 +443,26 @@ async function loadPushSubscribers(): Promise<void> {
 }
 
 async function syncPushSubscribersFromFirestoreIfStale(): Promise<void> {
-  if (!isFirestoreStoreEnabled()) return;
+  const mode = getPushStoreMode();
+  if (mode === 'upstash') {
+    const now = Date.now();
+    if (lastUpstashSyncMs > 0 && now - lastUpstashSyncMs < FIRESTORE_SYNC_INTERVAL_MS) {
+      return;
+    }
+    if (lastUpstashSyncFailureMs > 0 && now - lastUpstashSyncFailureMs < FIRESTORE_SYNC_FAILURE_BACKOFF_MS) {
+      return;
+    }
+    const result = await loadPushSubsFromUpstash(MAX_PUSH_SUBSCRIBERS);
+    if (!result.ok) {
+      lastUpstashSyncFailureMs = now;
+      return;
+    }
+    applyLoadedRemoteSubs(result.items);
+    lastUpstashSyncMs = now;
+    lastUpstashSyncFailureMs = 0;
+    return;
+  }
+  if (mode !== 'firestore') return;
   const now = Date.now();
   if (lastFirestoreSyncMs > 0 && now - lastFirestoreSyncMs < FIRESTORE_SYNC_INTERVAL_MS) {
     return;
@@ -380,7 +479,20 @@ async function syncPushSubscribersFromFirestoreIfStale(): Promise<void> {
 }
 
 async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolean> {
-  if (isFirestoreStoreEnabled()) {
+  const mode = getPushStoreMode();
+  if (mode === 'upstash') {
+    const ok = await upsertPushSubToUpstash({
+      key,
+      subscription: entry.subscription,
+      prefs: entry.prefs as unknown as Record<string, unknown>,
+      lastSalawatMs: entry.lastSalawatMs,
+      lastIstighfarMs: entry.lastIstighfarMs,
+      lastNafahaMs: entry.lastNafahaMs,
+      firedKeys: Array.from(entry.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
+    });
+    if (ok) return true;
+    console.warn('[upstash] upsert failed; falling back to local file cache so Web Push stays active.');
+  } else if (mode === 'firestore') {
     const ok = await upsertPushSubToFirestore({
       key,
       subscription: entry.subscription,
@@ -397,7 +509,16 @@ async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolea
 }
 
 async function removePushSub(key: string): Promise<void> {
-  if (isFirestoreStoreEnabled()) {
+  const mode = getPushStoreMode();
+  if (mode === 'upstash') {
+    const ok = await deletePushSubFromUpstash(key);
+    if (!ok) {
+      console.warn('[upstash] delete failed; updating local file cache.');
+      savePushSubscribersNow();
+    }
+    return;
+  }
+  if (mode === 'firestore') {
     const ok = await deletePushSubFromFirestore(key);
     if (!ok) {
       console.warn('[firestore] delete failed; updating local file cache.');
@@ -637,7 +758,10 @@ app.post('/api/push/subscribe', async (req, res) => {
     const oldestKey = pushSubscribers.keys().next().value;
     if (oldestKey) {
       pushSubscribers.delete(oldestKey);
-      if (isFirestoreStoreEnabled()) {
+      const mode = getPushStoreMode();
+      if (mode === 'upstash') {
+        await deletePushSubFromUpstash(oldestKey);
+      } else if (mode === 'firestore') {
         await deletePushSubFromFirestore(oldestKey);
       }
     }
@@ -656,7 +780,10 @@ app.post('/api/push/subscribe', async (req, res) => {
   if (existingPrev && previousKey) {
     pushSubscribers.delete(previousKey);
     recentlyUpsertedMs.delete(previousKey);
-    if (isFirestoreStoreEnabled()) {
+    const mode = getPushStoreMode();
+    if (mode === 'upstash') {
+      await deletePushSubFromUpstash(previousKey);
+    } else if (mode === 'firestore') {
       await deletePushSubFromFirestore(previousKey);
     }
   }
@@ -665,7 +792,7 @@ app.post('/api/push/subscribe', async (req, res) => {
     res.status(500).json({ error: 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.' });
     return;
   }
-  res.json({ ok: true, persisted: true, storeMode: isFirestoreStoreEnabled() ? 'firestore' : 'file' });
+  res.json({ ok: true, persisted: true, storeMode: getPushStoreMode() });
 });
 
 app.post('/api/push/status', async (req, res) => {
@@ -678,14 +805,43 @@ app.post('/api/push/status', async (req, res) => {
       : '';
   const validEndpoint = isValidPushEndpoint(endpointRaw) ? endpointRaw : null;
   const key = validEndpoint ? hashEndpoint(validEndpoint) : null;
-  const useFirestore = isFirestoreStoreEnabled();
+  const storeMode = getPushStoreMode();
 
-  if (!useFirestore) {
+  if (storeMode === 'upstash') {
+    const conn = await checkUpstashConnection();
+    let registered = key ? pushSubscribers.has(key) : false;
+    let lastUpdatedAt: string | undefined;
+    let subError: string | undefined;
+    if (key && conn.ok) {
+      const docStatus = await getPushSubStatusInUpstash(key);
+      if (docStatus.ok) {
+        registered = docStatus.exists;
+        lastUpdatedAt = docStatus.updatedAt;
+      } else {
+        subError = docStatus.error;
+      }
+    }
+    res.json({
+      ok: true,
+      vapidReady,
+      storeMode: 'upstash',
+      upstashConnected: conn.ok,
+      upstashLatencyMs: conn.latencyMs,
+      upstashError: conn.ok ? undefined : conn.error || subError,
+      firestoreConnected: false,
+      registered,
+      lastUpdatedAt,
+    });
+    return;
+  }
+
+  if (storeMode !== 'firestore') {
     res.json({
       ok: true,
       vapidReady,
       storeMode: 'file',
       firestoreConnected: false,
+      upstashConfigured: getUpstashConfigSummary().configured,
       registered: key ? pushSubscribers.has(key) : false,
     });
     return;
@@ -734,9 +890,9 @@ function timingSafeSecretMatch(provided: string, expected: string): boolean {
   return crypto.timingSafeEqual(providedDigest, expectedDigest);
 }
 
-// Background Web Push scheduler (callable via external cron POST /api/push/tick AND 30s local fallback)
+// Background Web Push scheduler (callable via external cron POST /api/push/tick AND 15s local fallback)
 let isTickRunning = false;
-async function checkServerPushReminders(): Promise<{
+async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise<{
   checkedSubscribers: number;
   notificationsQueued: number;
   sent: number;
@@ -744,8 +900,12 @@ async function checkServerPushReminders(): Promise<{
   retried: number;
   removedExpired: number;
   skippedOverlap: boolean;
+  dryRun: boolean;
+  storeMode: PushStoreMode;
 }> {
-  if (isTickRunning) {
+  const dryRun = Boolean(options?.dryRun);
+  const storeMode = getPushStoreMode();
+  if (isTickRunning && !dryRun) {
     return {
       checkedSubscribers: 0,
       notificationsQueued: 0,
@@ -754,18 +914,22 @@ async function checkServerPushReminders(): Promise<{
       retried: 0,
       removedExpired: 0,
       skippedOverlap: true,
+      dryRun,
+      storeMode,
     };
   }
-  isTickRunning = true;
+  if (!dryRun) isTickRunning = true;
   let checkedSubscribers = 0;
   let notificationsQueued = 0;
   const dirtySubKeys = new Set<string>();
   const urgentPrayerTasks: Array<Promise<PushSendResult>> = [];
   const otherSendTasks: Array<Promise<PushSendResult>> = [];
-  const useFirestore = isFirestoreStoreEnabled();
+  const useFirestore = storeMode === 'firestore';
+  const useUpstash = storeMode === 'upstash';
+  const useRemoteStore = useFirestore || useUpstash;
 
   try {
-    if (useFirestore) {
+    if (useRemoteStore && !dryRun) {
       await syncPushSubscribersFromFirestoreIfStale();
     }
 
@@ -783,7 +947,7 @@ async function checkServerPushReminders(): Promise<{
       const minsNow = hr * 60 + mn;
 
       // Remove only previous-date dedupe keys (never wipe today's keys inside catch-up window)
-      if (pruneFiredKeys(entry.firedKeys, dateKey) && !useFirestore) {
+      if (!dryRun && pruneFiredKeys(entry.firedKeys, dateKey) && !useRemoteStore) {
         dirtySubKeys.add(subKey);
       }
 
@@ -799,6 +963,19 @@ async function checkServerPushReminders(): Promise<{
       let subDeletedInFirestore = false;
       const tryClaimFiredKey = async (dedupeKey: string): Promise<boolean> => {
         if (entry.firedKeys.has(dedupeKey)) return false;
+        if (dryRun) return true;
+        if (useUpstash) {
+          const claim = await claimPushFiredKeyInUpstash(subKey, dedupeKey);
+          if (claim === 'already_fired') {
+            entry.firedKeys.add(dedupeKey);
+            return false;
+          }
+          if (claim === 'error') {
+            console.warn(`[upstash] claimFiredKey fallback to in-memory dedupe for ${dedupeKey}`);
+          }
+          entry.firedKeys.add(dedupeKey);
+          return true;
+        }
         if (useFirestore) {
           const claim = await claimPushFiredKeyInFirestore(
             subKey,
@@ -833,6 +1010,19 @@ async function checkServerPushReminders(): Promise<{
         intervalMs: number
       ): Promise<boolean> => {
         if (nowUtcMs - entry[field] < intervalMs) return false;
+        if (dryRun) return true;
+        if (useUpstash) {
+          const claim = await claimPushPeriodicSlotInUpstash(subKey, field, intervalMs, nowUtcMs);
+          if (claim === 'already_fired') {
+            entry[field] = nowUtcMs;
+            return false;
+          }
+          if (claim === 'error') {
+            console.warn(`[upstash] claimPeriodic fallback to in-memory dedupe for ${field}`);
+          }
+          entry[field] = nowUtcMs;
+          return true;
+        }
         if (useFirestore) {
           const claim = await claimPushPeriodicSlotInFirestore(subKey, field, intervalMs, nowUtcMs);
           if (claim === 'missing') {
@@ -1071,7 +1261,7 @@ async function checkServerPushReminders(): Promise<{
         await sendOnce('friday', 'جمعة مباركة', 'لا تنسَ سورة الكهف والإكثار من الصلاة على النبي ﷺ.', 'salawat', 'yaqeen-friday');
       }
     }
-    if (!useFirestore && dirtySubKeys.size > 0) {
+    if (!dryRun && !useRemoteStore && dirtySubKeys.size > 0) {
       savePushSubscribersNow();
     }
     let sent = 0;
@@ -1090,32 +1280,47 @@ async function checkServerPushReminders(): Promise<{
         }
       }
     };
-    // Always await urgent prayer/pre-Adhan pushes FIRST with zero delay
-    if (urgentPrayerTasks.length > 0) {
-      collect(await Promise.allSettled(urgentPrayerTasks));
-    }
-    if (otherSendTasks.length > 0) {
-      collect(await Promise.allSettled(otherSendTasks));
-    }
-    if (notificationsQueued > 0) {
+    if (!dryRun) {
+      // Always await urgent prayer/pre-Adhan pushes FIRST with zero delay
+      if (urgentPrayerTasks.length > 0) {
+        collect(await Promise.allSettled(urgentPrayerTasks));
+      }
+      if (otherSendTasks.length > 0) {
+        collect(await Promise.allSettled(otherSendTasks));
+      }
+      if (notificationsQueued > 0) {
+        console.log(
+          `[push] tick summary: checked=${checkedSubscribers} queued=${notificationsQueued} sent=${sent} failed=${failed} retried=${retried} removedExpired=${removedExpired}`
+        );
+      }
+    } else {
       console.log(
-        `[push] tick summary: checked=${checkedSubscribers} queued=${notificationsQueued} sent=${sent} failed=${failed} retried=${retried} removedExpired=${removedExpired}`
+        `[push] dryRun summary: storeMode=${storeMode} checked=${checkedSubscribers} wouldQueue=${notificationsQueued}`
       );
     }
-    return { checkedSubscribers, notificationsQueued, sent, failed, retried, removedExpired, skippedOverlap: false };
+    return {
+      checkedSubscribers,
+      notificationsQueued,
+      sent,
+      failed,
+      retried,
+      removedExpired,
+      skippedOverlap: false,
+      dryRun,
+      storeMode,
+    };
   } finally {
-    isTickRunning = false;
+    if (!dryRun) isTickRunning = false;
   }
 }
 
-// Fail-closed endpoint for an optional external scheduler (Cloud Scheduler / cron calling every minute)
-app.post('/api/push/tick', async (req, res) => {
+function authorizeTickSecret(req: express.Request, res: express.Response, unauthorizedMsg: string): boolean {
   const expectedSecret = process.env.PUSH_TICK_SECRET?.trim() || '';
   if (!expectedSecret) {
     res.status(503).json({
       error: 'مفتاح جدولة الإشعارات (PUSH_TICK_SECRET) غير مضبوط على الخادم.',
     });
-    return;
+    return false;
   }
   const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1125,14 +1330,49 @@ app.post('/api/push/tick', async (req, res) => {
       : '';
   const provided = bearerToken || customHeader;
   if (!provided || !timingSafeSecretMatch(provided, expectedSecret)) {
-    res.status(401).json({ error: 'غير مصرح بتشغيل جدولة الإشعارات.' });
+    res.status(401).json({ error: unauthorizedMsg });
+    return false;
+  }
+  return true;
+}
+
+function isDryRunRequest(req: express.Request): boolean {
+  const body = req.body as { dryRun?: unknown } | undefined;
+  if (body?.dryRun === true) return true;
+  const q = req.query?.dryRun;
+  return q === '1' || q === 'true';
+}
+
+// Fail-closed endpoint for an optional external scheduler (cron-job.org / Cloud Scheduler calling every minute)
+app.post('/api/push/tick', async (req, res) => {
+  if (!authorizeTickSecret(req, res, 'غير مصرح بتشغيل جدولة الإشعارات.')) return;
+  const dryRun = isDryRunRequest(req);
+  const [result, oneSignal] = await Promise.all([
+    checkServerPushReminders({ dryRun }),
+    checkOneSignalScheduledReminders({ dryRun }),
+  ]);
+  res.json({ ok: true, vapidReady, ...result, dryRun, oneSignal });
+});
+
+// Protected, isolated Upstash Redis self-test (PING + save/read/atomic SET NX EX/delete temp keys only)
+app.post('/api/push/upstash/test', async (req, res) => {
+  if (!authorizeTickSecret(req, res, 'غير مصرح باختبار Upstash Redis.')) return;
+  const cfgSummary = getUpstashConfigSummary();
+  if (!cfgSummary.configured) {
+    res.status(503).json({
+      ok: false,
+      configured: false,
+      storeMode: getPushStoreMode(),
+      error: cfgSummary.error,
+    });
     return;
   }
-  const [result, oneSignal] = await Promise.all([
-    checkServerPushReminders(),
-    checkOneSignalScheduledReminders(),
-  ]);
-  res.json({ ok: true, vapidReady, ...result, oneSignal });
+  const report = await runUpstashSelfTest();
+  res.status(report.ok ? 200 : 502).json({
+    ...report,
+    configured: true,
+    storeMode: getPushStoreMode(),
+  });
 });
 
 // ============================================================
@@ -1501,7 +1741,21 @@ function saveOneSignalSchedules(): void {
 loadOneSignalSchedules();
 
 async function loadOneSignalSchedulesAll(): Promise<void> {
-  if (isFirestoreStoreEnabled()) {
+  const mode = getPushStoreMode();
+  if (mode === 'upstash') {
+    const res = await loadOneSignalSchedulesFromUpstash(MAX_ONESIGNAL_SCHEDULES);
+    if (res.ok) {
+      oneSignalActiveSchedules.clear();
+      for (const item of res.items) {
+        const sched = item.schedule as Partial<ActiveOneSignalSchedule>;
+        if (sched.cityId && VALID_CITY_IDS.has(sched.cityId)) {
+          oneSignalActiveSchedules.set(item.key, sched as ActiveOneSignalSchedule);
+        }
+      }
+      console.log(`[upstash] loaded ${oneSignalActiveSchedules.size} OneSignal schedule(s).`);
+      return;
+    }
+  } else if (mode === 'firestore') {
     const res = await loadOneSignalSchedulesFromFirestore(MAX_ONESIGNAL_SCHEDULES);
     if (res.ok) {
       oneSignalActiveSchedules.clear();
@@ -1520,10 +1774,14 @@ async function loadOneSignalSchedulesAll(): Promise<void> {
 
 let lastOneSignalFsSyncMs = 0;
 async function syncOneSignalSchedulesFromFirestoreIfStale(): Promise<void> {
-  if (!isFirestoreStoreEnabled()) return;
+  const mode = getPushStoreMode();
+  if (mode === 'file') return;
   const now = Date.now();
   if (lastOneSignalFsSyncMs > 0 && now - lastOneSignalFsSyncMs < FIRESTORE_SYNC_INTERVAL_MS) return;
-  const res = await loadOneSignalSchedulesFromFirestore(MAX_ONESIGNAL_SCHEDULES);
+  const res =
+    mode === 'upstash'
+      ? await loadOneSignalSchedulesFromUpstash(MAX_ONESIGNAL_SCHEDULES)
+      : await loadOneSignalSchedulesFromFirestore(MAX_ONESIGNAL_SCHEDULES);
   if (!res.ok) return;
   lastOneSignalFsSyncMs = now;
   const nextKeys = new Set<string>();
@@ -1554,10 +1812,13 @@ app.post('/api/onesignal/register-schedule', async (req, res) => {
     return;
   }
   const key = hashEndpoint(`onesignal:${subId}`);
+  const mode = getPushStoreMode();
   // Android native uses local AlarmManager for all scheduled prayers/adhkar — exclude it from duplicate server cron pushes.
   if (tags.app_platform === 'android') {
     oneSignalActiveSchedules.delete(key);
-    if (isFirestoreStoreEnabled()) {
+    if (mode === 'upstash') {
+      await deleteOneSignalScheduleFromUpstash(key);
+    } else if (mode === 'firestore') {
       await deleteOneSignalScheduleFromFirestore(key);
     } else {
       saveOneSignalSchedules();
@@ -1568,7 +1829,9 @@ app.post('/api/onesignal/register-schedule', async (req, res) => {
   const masterEnabled = tags.master_enabled === 'true';
   if (!masterEnabled) {
     oneSignalActiveSchedules.delete(key);
-    if (isFirestoreStoreEnabled()) {
+    if (mode === 'upstash') {
+      await deleteOneSignalScheduleFromUpstash(key);
+    } else if (mode === 'firestore') {
       await deleteOneSignalScheduleFromFirestore(key);
     } else {
       saveOneSignalSchedules();
@@ -1619,13 +1882,21 @@ app.post('/api/onesignal/register-schedule', async (req, res) => {
     const oldestKey = oneSignalActiveSchedules.keys().next().value;
     if (oldestKey) {
       oneSignalActiveSchedules.delete(oldestKey);
-      if (isFirestoreStoreEnabled()) {
+      if (mode === 'upstash') {
+        await deleteOneSignalScheduleFromUpstash(oldestKey);
+      } else if (mode === 'firestore') {
         await deleteOneSignalScheduleFromFirestore(oldestKey);
       }
     }
   }
   oneSignalActiveSchedules.set(key, entry);
-  if (isFirestoreStoreEnabled()) {
+  if (mode === 'upstash') {
+    const saved = await upsertOneSignalScheduleInUpstash(key, entry as unknown as Record<string, unknown>);
+    if (!saved) saveOneSignalSchedules();
+    res.json({ ok: true, active: true, persisted: saved, storeMode: saved ? 'upstash' : 'file' });
+    return;
+  }
+  if (mode === 'firestore') {
     const saved = await upsertOneSignalScheduleInFirestore(key, entry as unknown as Record<string, unknown>);
     if (!saved) saveOneSignalSchedules();
     res.json({ ok: true, active: true, persisted: saved, storeMode: saved ? 'firestore' : 'file' });
@@ -1655,46 +1926,56 @@ function pruneOneSignalFiredKeys(nowUtcMs: number): void {
   }
 }
 
-async function checkOneSignalScheduledReminders(): Promise<{
+async function checkOneSignalScheduledReminders(options?: { dryRun?: boolean }): Promise<{
   skipped: boolean;
   dispatched: number;
   sent: number;
   failed: number;
   reason?: string;
+  dryRun?: boolean;
 }> {
+  const dryRun = Boolean(options?.dryRun);
   const cfg = getOneSignalConfig();
   if (!cfg.configured) {
-    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'ONESIGNAL_REST_API_KEY unset' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'ONESIGNAL_REST_API_KEY unset', dryRun };
   }
-  if (isFirestoreStoreEnabled()) {
+  const storeMode = getPushStoreMode();
+  const useFirestore = storeMode === 'firestore';
+  const useUpstash = storeMode === 'upstash';
+  if ((useFirestore || useUpstash) && !dryRun) {
     await syncOneSignalSchedulesFromFirestoreIfStale();
   }
   if (oneSignalActiveSchedules.size === 0) {
-    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'no_active_schedules' };
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'no_active_schedules', dryRun };
   }
-  if (isOneSignalTickRunning) {
-    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'overlap' };
+  if (isOneSignalTickRunning && !dryRun) {
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'overlap', dryRun };
   }
 
   const nowUtcDate = new Date();
   const nowUtcMs = nowUtcDate.getTime();
   const minuteBucket = nowUtcDate.toISOString().slice(0, 16); // YYYY-MM-DDTHH:mm
-  if (minuteBucket === lastOneSignalTickMinute) {
-    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'same_minute' };
+  if (!dryRun && minuteBucket === lastOneSignalTickMinute) {
+    return { skipped: true, dispatched: 0, sent: 0, failed: 0, reason: 'same_minute', dryRun };
   }
-  lastOneSignalTickMinute = minuteBucket;
-  isOneSignalTickRunning = true;
+  if (!dryRun) {
+    lastOneSignalTickMinute = minuteBucket;
+    isOneSignalTickRunning = true;
+  }
 
   let dispatched = 0;
   let sent = 0;
   let failed = 0;
-  const useFirestore = isFirestoreStoreEnabled();
   const tasks: Promise<void>[] = [];
   const queueTagPush = (
     dedupeKey: string,
     input: Omit<OneSignalSendInput, 'idempotencyKey'>
   ) => {
     if (oneSignalFiredKeys.has(dedupeKey)) return;
+    if (dryRun) {
+      dispatched += 1;
+      return;
+    }
     oneSignalFiredKeys.set(dedupeKey, nowUtcMs);
     // Always exclude native Android devices from server-scheduled tag pushes to prevent duplicating AlarmManager.
     const webOnlyFilters: OneSignalFilterEntry[] = [
@@ -1703,7 +1984,12 @@ async function checkOneSignalScheduledReminders(): Promise<{
     ];
     tasks.push(
       (async () => {
-        if (useFirestore) {
+        if (useUpstash) {
+          const claim = await claimOneSignalFiredKeyInUpstash(dedupeKey);
+          if (claim === 'already_fired') {
+            return;
+          }
+        } else if (useFirestore) {
           const claim = await claimOneSignalFiredKeyInFirestore(dedupeKey);
           if (claim === 'already_fired') {
             return;
@@ -1723,7 +2009,9 @@ async function checkOneSignalScheduledReminders(): Promise<{
           const isTransient = !res.status || res.status === 429 || (res.status >= 500 && res.status <= 599);
           if (isTransient) {
             oneSignalFiredKeys.delete(dedupeKey);
-            if (useFirestore) {
+            if (useUpstash) {
+              await releaseOneSignalFiredKeyInUpstash(dedupeKey);
+            } else if (useFirestore) {
               await releaseOneSignalFiredKeyInFirestore(dedupeKey);
             }
           }
@@ -2079,39 +2367,25 @@ async function checkOneSignalScheduledReminders(): Promise<{
       }
     }
 
-    if (tasks.length > 0) {
+    if (!dryRun && tasks.length > 0) {
       await Promise.allSettled(tasks);
       console.log(
         `[onesignal] tick summary: dispatched=${dispatched} sent=${sent} failed=${failed}`
       );
+    } else if (dryRun) {
+      console.log(`[onesignal] dryRun summary: wouldDispatch=${dispatched}`);
     }
-    return { skipped: false, dispatched, sent, failed };
+    return { skipped: false, dispatched, sent, failed, dryRun };
   } finally {
-    isOneSignalTickRunning = false;
+    if (!dryRun) isOneSignalTickRunning = false;
   }
 }
 
 app.post('/api/onesignal/tick', async (req, res) => {
-  const expectedSecret = process.env.PUSH_TICK_SECRET?.trim() || '';
-  if (!expectedSecret) {
-    res.status(503).json({
-      error: 'مفتاح جدولة الإشعارات (PUSH_TICK_SECRET) غير مضبوط على الخادم.',
-    });
-    return;
-  }
-  const authHeader = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
-  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-  const customHeader =
-    typeof req.headers['x-yaqeen-tick-secret'] === 'string'
-      ? req.headers['x-yaqeen-tick-secret'].trim()
-      : '';
-  const provided = bearerToken || customHeader;
-  if (!provided || !timingSafeSecretMatch(provided, expectedSecret)) {
-    res.status(401).json({ error: 'غير مصرح بتشغيل جدولة OneSignal.' });
-    return;
-  }
-  const result = await checkOneSignalScheduledReminders();
-  res.json({ ok: true, ...result });
+  if (!authorizeTickSecret(req, res, 'غير مصرح بتشغيل جدولة OneSignal.')) return;
+  const dryRun = isDryRunRequest(req);
+  const result = await checkOneSignalScheduledReminders({ dryRun });
+  res.json({ ok: true, ...result, dryRun });
 });
 
 // Rate-limited private contact form (stores messages privately on server; never exposes owner email/phone)
