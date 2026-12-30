@@ -193,8 +193,15 @@ public final class YaqeenReminderScheduler {
             if (json == null || json.trim().isEmpty()) {
                 return;
             }
-            scheduleFromJson(context, new JSONObject(json));
+            JSONObject restored = scheduleFromJson(context, new JSONObject(json));
             armNextChainAlarm(context);
+            Log.i(
+                TAG,
+                "restoreAll completed: count=" + restored.optInt("count", 0)
+                    + " exact=" + restored.optInt("exactCount", 0)
+                    + " inexact=" + restored.optInt("inexactCount", 0)
+                    + " canExact=" + restored.optBoolean("canExact", false)
+            );
         } catch (Throwable err) {
             recordError(context, "restoreAll:" + err.getClass().getSimpleName());
         }
@@ -339,6 +346,14 @@ public final class YaqeenReminderScheduler {
                 .putString(KEY_CHAIN_NEXT_TITLE, title.length() > 80 ? title.substring(0, 80) : title)
                 .putString(KEY_CHAIN_NEXT_METHOD, method)
                 .commit();
+            Log.i(
+                TAG,
+                "armNextChainAlarm armed: atMs=" + bestAtMs
+                    + " method=" + method
+                    + " canExact=" + canExact
+                    + " channel=" + channelId
+                    + " key=" + alarmKey
+            );
         } catch (Throwable err) {
             recordError(context, "armNextChain:" + err.getClass().getSimpleName());
         }
@@ -438,13 +453,15 @@ public final class YaqeenReminderScheduler {
             );
 
             try {
+                // Bulk reminder slots use exact/inexact allowWhileIdle backups;
+                // armNextChainAlarm() arms the single earliest unfired reminder with setAlarmClock().
                 String method = scheduleSingleAlarmWithMethod(
                     context,
                     am,
                     triggerAtMs,
                     pi,
                     canExact,
-                    "adhan".equals(kind),
+                    false,
                     REMINDER_REQ_BASE + 500 + scheduled
                 );
                 boolean usedExact =
@@ -475,6 +492,15 @@ public final class YaqeenReminderScheduler {
             .putString(KEY_FIRST_FIVE_JSON, firstFive.toString())
             .putString(KEY_LAST_ERROR, lastErr)
             .commit();
+
+        Log.i(
+            TAG,
+            "scheduleFromJson done: scheduled=" + scheduled
+                + " exact=" + exactCount
+                + " inexact=" + inexactCount
+                + " canExact=" + canExact
+                + (lastErr.isEmpty() ? "" : " lastErr=" + lastErr)
+        );
 
         try {
             out.put("ok", true);
@@ -552,6 +578,16 @@ public final class YaqeenReminderScheduler {
                 TEST_60S_REQ_CODE + 1
             );
 
+            if (isUserUnlocked(context)) {
+                try {
+                    context.getSharedPreferences(YaqeenAdhanService.PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putLong(NotificationReceiver.PREF_LAST_TEST_60S_AT, System.currentTimeMillis())
+                        .putString(NotificationReceiver.PREF_LAST_TEST_60S_RESULT, "scheduled:" + method)
+                        .commit();
+                } catch (Throwable ignored) {}
+            }
+
             Log.i(
                 TAG,
                 "Scheduled 60s test alarm: triggerAtMs=" + triggerAtMs
@@ -594,7 +630,8 @@ public final class YaqeenReminderScheduler {
                 if (showIntent != null) {
                     showIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 } else {
-                    showIntent = new Intent(context, NotificationReceiver.class);
+                    showIntent = new Intent(context, MainActivity.class);
+                    showIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
                 }
                 PendingIntent showPi = PendingIntent.getActivity(context, showReqCode, showIntent, piFlags);
                 am.setAlarmClock(new AlarmManager.AlarmClockInfo(triggerAtMs, showPi), pi);
@@ -637,6 +674,16 @@ public final class YaqeenReminderScheduler {
             out.put("lastDeliveredAt", prefs.getLong(NotificationReceiver.PREF_LAST_DELIVERED_AT, 0L));
             out.put("lastDeliveredLabel", prefs.getString(NotificationReceiver.PREF_LAST_DELIVERED_LABEL, ""));
             out.put("lastDeliveredChannel", prefs.getString(NotificationReceiver.PREF_LAST_DELIVERED_CHANNEL, ""));
+            out.put("lastReceiverAt", prefs.getLong(NotificationReceiver.PREF_LAST_RECEIVER_AT, 0L));
+            out.put("lastReceiverAction", prefs.getString(NotificationReceiver.PREF_LAST_RECEIVER_ACTION, ""));
+            out.put("lastReceiverResult", prefs.getString(NotificationReceiver.PREF_LAST_RECEIVER_RESULT, ""));
+            out.put("lastReceiverChannel", prefs.getString(NotificationReceiver.PREF_LAST_RECEIVER_CHANNEL, ""));
+            out.put(
+                "lastReceiverChannelImportance",
+                prefs.getInt(NotificationReceiver.PREF_LAST_RECEIVER_CHANNEL_IMPORTANCE, -1)
+            );
+            out.put("lastTest60sAt", prefs.getLong(NotificationReceiver.PREF_LAST_TEST_60S_AT, 0L));
+            out.put("lastTest60sResult", prefs.getString(NotificationReceiver.PREF_LAST_TEST_60S_RESULT, ""));
             try {
                 out.put("firstFive", new JSONArray(prefs.getString(KEY_FIRST_FIVE_JSON, "[]")));
             } catch (Throwable ignored) {

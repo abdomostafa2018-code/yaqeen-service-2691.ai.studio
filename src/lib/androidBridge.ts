@@ -2317,8 +2317,18 @@ export async function getNativeNotificationDiagnostics(): Promise<NativeNotifica
       const chRes = await LocalNotifications.listChannels();
       const channels = chRes?.channels ?? [];
       channelsCount = channels.length;
-      remindersChannelReady = channels.some((c) => c.id === ANDROID_CHANNELS.REMINDERS);
-      adhanChannelReady = channels.some((c) => c.id === ANDROID_CHANNELS.SILENT_SPEECH);
+      const v2ReminderIds = [
+        ANDROID_CHANNEL_IDS.PRAYER_REMINDER,
+        ANDROID_CHANNEL_IDS.SALAWAT,
+        ANDROID_CHANNEL_IDS.ISTIGHFAR,
+        ANDROID_CHANNEL_IDS.DHIKR,
+      ];
+      remindersChannelReady =
+        v2ReminderIds.every((id) => channels.some((c) => c.id === id)) ||
+        channels.some((c) => c.id === ANDROID_CHANNELS.REMINDERS);
+      adhanChannelReady =
+        channels.some((c) => c.id === ANDROID_CHANNEL_IDS.ADHAN) ||
+        channels.some((c) => c.id === ANDROID_CHANNELS.SILENT_SPEECH);
     } catch {
       remindersChannelReady = false;
       adhanChannelReady = false;

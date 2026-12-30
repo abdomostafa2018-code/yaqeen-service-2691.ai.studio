@@ -39,11 +39,21 @@ public class NotificationReceiver extends BroadcastReceiver {
     public static final String PREF_LAST_DELIVERED_LABEL = "last_reminder_delivered_label";
     public static final String PREF_LAST_DELIVERED_CHANNEL = "last_reminder_delivered_channel";
 
+    public static final String PREF_LAST_RECEIVER_AT = "last_reminder_receiver_at";
+    public static final String PREF_LAST_RECEIVER_ACTION = "last_reminder_receiver_action";
+    public static final String PREF_LAST_RECEIVER_RESULT = "last_reminder_receiver_result";
+    public static final String PREF_LAST_RECEIVER_CHANNEL = "last_reminder_receiver_channel";
+    public static final String PREF_LAST_RECEIVER_CHANNEL_IMPORTANCE = "last_reminder_channel_importance";
+    public static final String PREF_LAST_TEST_60S_AT = "last_test_60s_at";
+    public static final String PREF_LAST_TEST_60S_RESULT = "last_test_60s_result";
+
     @Override
     public void onReceive(Context context, Intent intent) {
         if (context == null || intent == null) return;
         String action = intent.getAction();
         if (action == null) return;
+
+        Log.i(TAG, "NotificationReceiver.onReceive action=" + action);
 
         // Always guarantee all v2 + legacy channels exist BEFORE posting or restoring
         try {
@@ -62,6 +72,7 @@ public class NotificationReceiver extends BroadcastReceiver {
             || Intent.ACTION_DATE_CHANGED.equals(action)
             || AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED.equals(action)) {
             if (YaqeenReminderScheduler.isUserUnlocked(context)) {
+                Log.i(TAG, "NotificationReceiver restoring reminders for action=" + action);
                 YaqeenReminderScheduler.restoreAll(context);
             } else {
                 Log.w(TAG, "Skipping reminder restore while user storage is locked (" + action + ")");
@@ -76,6 +87,21 @@ public class NotificationReceiver extends BroadcastReceiver {
         }
 
         int notifId = intent.getIntExtra(EXTRA_NOTIF_ID, (int) (System.currentTimeMillis() & 0x7FFFFF));
+        String title = safe(intent.getStringExtra(EXTRA_TITLE), "يقين");
+        String body = safe(intent.getStringExtra(EXTRA_BODY), "اذكر الله — سبحان الله وبحمده، سبحان الله العظيم");
+        String channelId = resolveSafeChannelId(intent.getStringExtra(EXTRA_CHANNEL_ID));
+        String kind = safe(intent.getStringExtra(EXTRA_KIND), "dhikr");
+        String alarmKey = safe(intent.getStringExtra(EXTRA_ALARM_KEY), "");
+
+        Log.i(
+            TAG,
+            "NotificationReceiver invoked: action=" + action
+                + " notifId=" + notifId
+                + " kind=" + kind
+                + " channel=" + channelId
+                + " alarmKey=" + alarmKey
+        );
+
         PowerManager.WakeLock wakeLock = null;
         try {
             PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
@@ -91,30 +117,36 @@ public class NotificationReceiver extends BroadcastReceiver {
         }
 
         try {
-            String title = safe(intent.getStringExtra(EXTRA_TITLE), "يقين");
-            String body = safe(intent.getStringExtra(EXTRA_BODY), "اذكر الله — سبحان الله وبحمده، سبحان الله العظيم");
-            String channelId = resolveSafeChannelId(intent.getStringExtra(EXTRA_CHANNEL_ID));
-            String kind = safe(intent.getStringExtra(EXTRA_KIND), "dhikr");
-            String alarmKey = safe(intent.getStringExtra(EXTRA_ALARM_KEY), "");
-
             // Deduplicate overlapping bulk + chain reminders; always show explicit 60s test
             boolean shouldShow = !isRealReminder || YaqeenReminderScheduler.markFiredAndShouldShow(context, alarmKey);
-            if (shouldShow) {
-                boolean posted = showNotification(context, notifId, title, body, channelId, kind);
-                if (posted && YaqeenReminderScheduler.isUserUnlocked(context)) {
-                    try {
-                        SharedPreferences prefs = context.getSharedPreferences(
-                            YaqeenAdhanService.PREFS_NAME,
-                            Context.MODE_PRIVATE
-                        );
-                        prefs.edit()
-                            .putLong(PREF_LAST_DELIVERED_AT, System.currentTimeMillis())
-                            .putString(PREF_LAST_DELIVERED_LABEL, title.length() > 80 ? title.substring(0, 80) : title)
-                            .putString(PREF_LAST_DELIVERED_CHANNEL, channelId)
-                            .apply();
-                    } catch (Throwable ignored) {
-                        // ignore
-                    }
+            if (!shouldShow) {
+                Log.i(TAG, "NotificationReceiver skipped duplicate alarmKey=" + alarmKey + " notifId=" + notifId);
+                recordReceiverOutcome(context, action, "skipped-duplicate", channelId, -1, isTest60s);
+                return;
+            }
+
+            NotifyOutcome outcome = postNotificationWithOutcome(context, notifId, title, body, channelId, kind);
+            recordReceiverOutcome(
+                context,
+                action,
+                outcome.status,
+                channelId,
+                outcome.channelImportance,
+                isTest60s
+            );
+            if (outcome.posted && YaqeenReminderScheduler.isUserUnlocked(context)) {
+                try {
+                    SharedPreferences prefs = context.getSharedPreferences(
+                        YaqeenAdhanService.PREFS_NAME,
+                        Context.MODE_PRIVATE
+                    );
+                    prefs.edit()
+                        .putLong(PREF_LAST_DELIVERED_AT, System.currentTimeMillis())
+                        .putString(PREF_LAST_DELIVERED_LABEL, title.length() > 80 ? title.substring(0, 80) : title)
+                        .putString(PREF_LAST_DELIVERED_CHANNEL, channelId)
+                        .apply();
+                } catch (Throwable ignored) {
+                    // ignore
                 }
             }
         } finally {
@@ -136,6 +168,48 @@ public class NotificationReceiver extends BroadcastReceiver {
         }
     }
 
+    private static final class NotifyOutcome {
+        final boolean posted;
+        final String status;
+        final int channelImportance;
+
+        NotifyOutcome(boolean posted, String status, int channelImportance) {
+            this.posted = posted;
+            this.status = status;
+            this.channelImportance = channelImportance;
+        }
+    }
+
+    private static void recordReceiverOutcome(
+        Context context,
+        String action,
+        String result,
+        String channelId,
+        int channelImportance,
+        boolean isTest60s
+    ) {
+        if (context == null || !YaqeenReminderScheduler.isUserUnlocked(context)) return;
+        try {
+            long nowMs = System.currentTimeMillis();
+            SharedPreferences.Editor editor = context.getSharedPreferences(
+                YaqeenAdhanService.PREFS_NAME,
+                Context.MODE_PRIVATE
+            ).edit()
+                .putLong(PREF_LAST_RECEIVER_AT, nowMs)
+                .putString(PREF_LAST_RECEIVER_ACTION, safe(action, ""))
+                .putString(PREF_LAST_RECEIVER_RESULT, safe(result, "unknown"))
+                .putString(PREF_LAST_RECEIVER_CHANNEL, safe(channelId, ""))
+                .putInt(PREF_LAST_RECEIVER_CHANNEL_IMPORTANCE, channelImportance);
+            if (isTest60s) {
+                editor.putLong(PREF_LAST_TEST_60S_AT, nowMs);
+                editor.putString(PREF_LAST_TEST_60S_RESULT, safe(result, "unknown"));
+            }
+            editor.commit();
+        } catch (Throwable err) {
+            Log.w(TAG, "Failed persisting receiver outcome: " + err.getClass().getSimpleName());
+        }
+    }
+
     public static boolean showNotification(
         Context context,
         int notifId,
@@ -144,17 +218,46 @@ public class NotificationReceiver extends BroadcastReceiver {
         String channelId,
         String kind
     ) {
+        return postNotificationWithOutcome(context, notifId, title, body, channelId, kind).posted;
+    }
+
+    private static NotifyOutcome postNotificationWithOutcome(
+        Context context,
+        int notifId,
+        String title,
+        String body,
+        String channelId,
+        String kind
+    ) {
+        int channelImportance = -1;
+        String safeChannel = resolveSafeChannelId(channelId);
         try {
             YaqeenNotificationChannels.ensureAll(context);
             NotificationManager manager =
                 (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
             if (manager == null) {
                 Log.w(TAG, "NotificationManager unavailable; cannot post notifId=" + notifId);
-                return false;
+                return new NotifyOutcome(false, "notification-manager-null", channelImportance);
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && !manager.areNotificationsEnabled()) {
                 Log.w(TAG, "Notifications disabled by system/user; skipping notifId=" + notifId);
-                return false;
+                return new NotifyOutcome(false, "notifications-disabled", channelImportance);
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                android.app.NotificationChannel ch = manager.getNotificationChannel(safeChannel);
+                if (ch == null) {
+                    Log.w(TAG, "NotificationChannel missing: " + safeChannel + " for notifId=" + notifId);
+                    return new NotifyOutcome(false, "channel-missing:" + safeChannel, channelImportance);
+                }
+                channelImportance = ch.getImportance();
+                if (channelImportance == NotificationManager.IMPORTANCE_NONE) {
+                    Log.w(
+                        TAG,
+                        "NotificationChannel blocked (IMPORTANCE_NONE): " + safeChannel + " notifId=" + notifId
+                    );
+                    return new NotifyOutcome(false, "channel-blocked:" + safeChannel, channelImportance);
+                }
             }
 
             int iconRes = context.getResources().getIdentifier("ic_stat_yaqeen", "drawable", context.getPackageName());
@@ -174,7 +277,6 @@ public class NotificationReceiver extends BroadcastReceiver {
                 contentPi = PendingIntent.getActivity(context, notifId, openIntent, piFlags);
             }
 
-            String safeChannel = resolveSafeChannelId(channelId);
             Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
                 ? new Notification.Builder(context, safeChannel)
                 : new Notification.Builder(context);
@@ -206,11 +308,24 @@ public class NotificationReceiver extends BroadcastReceiver {
             }
 
             manager.notify(notifId, builder.build());
-            return true;
+            Log.i(
+                TAG,
+                "NotificationManager.notify succeeded: notifId=" + notifId
+                    + " channel=" + safeChannel
+                    + " importance=" + channelImportance
+                    + " kind=" + kind
+            );
+            return new NotifyOutcome(true, "notify-ok", channelImportance);
         } catch (Throwable err) {
             // Never crash BroadcastReceiver
             Log.e(TAG, "showNotification failed for notifId=" + notifId, err);
-            return false;
+            String errMsg = err.getClass().getSimpleName()
+                + (err.getMessage() == null || err.getMessage().isEmpty() ? "" : ":" + err.getMessage());
+            return new NotifyOutcome(
+                false,
+                "notify-error:" + (errMsg.length() > 100 ? errMsg.substring(0, 100) : errMsg),
+                channelImportance
+            );
         }
     }
 
