@@ -39,6 +39,7 @@ import {
   loadOneSignalSchedulesFromUpstash,
   loadPushSubsFromUpstash,
   releaseOneSignalFiredKeyInUpstash,
+  releasePushFiredKeyInUpstash,
   runUpstashSelfTest,
   upsertOneSignalScheduleInUpstash,
   upsertPushSubToUpstash,
@@ -478,7 +479,15 @@ async function syncPushSubscribersFromFirestoreIfStale(): Promise<void> {
   applyLoadedFirestoreSubs(result.items);
 }
 
-async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolean> {
+interface PersistPushSubResult {
+  ok: boolean;
+  persistedRemote: boolean;
+  fallbackSaved: boolean;
+  storeMode: PushStoreMode;
+  error?: string;
+}
+
+async function persistPushSubDetailed(key: string, entry: StoredPushSub): Promise<PersistPushSubResult> {
   const mode = getPushStoreMode();
   if (mode === 'upstash') {
     const ok = await upsertPushSubToUpstash({
@@ -490,9 +499,20 @@ async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolea
       lastNafahaMs: entry.lastNafahaMs,
       firedKeys: Array.from(entry.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
     });
-    if (ok) return true;
-    console.warn('[upstash] upsert failed; falling back to local file cache so Web Push stays active.');
-  } else if (mode === 'firestore') {
+    if (ok) {
+      return { ok: true, persistedRemote: true, fallbackSaved: false, storeMode: mode };
+    }
+    console.warn('[upstash] upsert failed; saving local cache fallback only (remote persistence failed).');
+    const fallbackSaved = savePushSubscribersNow();
+    return {
+      ok: false,
+      persistedRemote: false,
+      fallbackSaved,
+      storeMode: mode,
+      error: 'تعذّر حفظ اشتراك الإشعارات في التخزين الدائم (Upstash).',
+    };
+  }
+  if (mode === 'firestore') {
     const ok = await upsertPushSubToFirestore({
       key,
       subscription: entry.subscription,
@@ -502,10 +522,27 @@ async function persistPushSub(key: string, entry: StoredPushSub): Promise<boolea
       lastNafahaMs: entry.lastNafahaMs,
       firedKeys: Array.from(entry.firedKeys).slice(-MAX_FIRED_KEYS_PER_SUB),
     });
-    if (ok) return true;
-    console.warn('[firestore] upsert failed; falling back to local file cache so Web Push stays active.');
+    if (ok) {
+      return { ok: true, persistedRemote: true, fallbackSaved: false, storeMode: mode };
+    }
+    console.warn('[firestore] upsert failed; saving local cache fallback only (remote persistence failed).');
+    const fallbackSaved = savePushSubscribersNow();
+    return {
+      ok: false,
+      persistedRemote: false,
+      fallbackSaved,
+      storeMode: mode,
+      error: 'تعذّر حفظ اشتراك الإشعارات في التخزين الدائم (Firestore).',
+    };
   }
-  return savePushSubscribersNow();
+  const savedLocal = savePushSubscribersNow();
+  return {
+    ok: savedLocal,
+    persistedRemote: false,
+    fallbackSaved: false,
+    storeMode: mode,
+    ...(savedLocal ? {} : { error: 'تعذّر حفظ اشتراك الإشعارات على الخادم.' }),
+  };
 }
 
 async function removePushSub(key: string): Promise<void> {
@@ -787,12 +824,24 @@ app.post('/api/push/subscribe', async (req, res) => {
       await deletePushSubFromFirestore(previousKey);
     }
   }
-  const persisted = await persistPushSub(key, nextEntry);
-  if (!persisted) {
-    res.status(500).json({ error: 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.' });
+  const persistResult = await persistPushSubDetailed(key, nextEntry);
+  if (!persistResult.ok) {
+    res.status(persistResult.storeMode === 'file' ? 500 : 502).json({
+      ok: false,
+      persisted: false,
+      persistedRemote: persistResult.persistedRemote,
+      fallbackSaved: persistResult.fallbackSaved,
+      storeMode: persistResult.storeMode,
+      error: persistResult.error || 'تعذّر حفظ اشتراك الإشعارات فورياً على الخادم.',
+    });
     return;
   }
-  res.json({ ok: true, persisted: true, storeMode: getPushStoreMode() });
+  res.json({
+    ok: true,
+    persisted: true,
+    persistedRemote: persistResult.persistedRemote,
+    storeMode: persistResult.storeMode,
+  });
 });
 
 app.post('/api/push/status', async (req, res) => {
@@ -1064,35 +1113,57 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
               pk === 'fajr' && prefs.adhanUseSpecialFajr ? 'fajr-alafasy' : prefs.adhanVoiceId;
             const nid = `${dateKey}-prayer-${pk}-${prefs.prayerLeadMinutes}-${crypto.randomUUID().slice(0, 8)}`;
             const tag = `yaqeen-prayer-${pk}-${dateKey}`;
+            const wrapReleaseOnTransient = async (
+              task: Promise<PushSendResult>
+            ): Promise<PushSendResult> => {
+              const sendRes = await task;
+              const isTransientFailure =
+                !sendRes.ok &&
+                !sendRes.removedExpired &&
+                (!sendRes.statusCode ||
+                  sendRes.statusCode === 429 ||
+                  (sendRes.statusCode >= 500 && sendRes.statusCode <= 599));
+              if (isTransientFailure) {
+                entry.firedKeys.delete(dedupeKey);
+                if (useUpstash) {
+                  await releasePushFiredKeyInUpstash(subKey, dedupeKey);
+                } else if (!useRemoteStore) {
+                  dirtySubKeys.add(subKey);
+                }
+              }
+              return sendRes;
+            };
             // Dispatch immediately with high urgency & tight TTL (never wait behind periodic/other subscribers)
             urgentPrayerTasks.push(
-              sendWebPushPayloadDetailed(
-                subKey,
-                subscription,
-                {
-                  nid,
-                  title: isExact ? `الصلاة الآن · ${PRAYER_LABELS[pk]}` : `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
-                  body: isExact
-                    ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
-                    : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
-                  tag,
-                  type: isExact ? 'speech' : 'reminder',
-                  silentSpeech: isExact,
-                  playAdhan: isExact,
-                  requireInteraction: isExact,
-                  label: `أذان ${PRAYER_LABELS[pk]}`,
-                  prayer: pk,
-                  isFajr: pk === 'fajr',
-                  voiceId: chosenVoice,
-                  silent: isExact ? true : !prefs.soundEnabled,
-                  priority: 'high',
-                  kind: isExact ? 'adhan' : 'prayer-reminder',
-                  ...(isExact ? { image: '/pwa-512x512.png?v=2' } : {}),
-                  url: isExact
-                    ? `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}&nid=${encodeURIComponent(nid)}&speak=1`
-                    : `/?nid=${encodeURIComponent(nid)}`,
-                },
-                { urgency: 'high', ttlSeconds: isExact ? 900 : 600 }
+              wrapReleaseOnTransient(
+                sendWebPushPayloadDetailed(
+                  subKey,
+                  subscription,
+                  {
+                    nid,
+                    title: isExact ? `الصلاة الآن · ${PRAYER_LABELS[pk]}` : `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                    body: isExact
+                      ? `حان الآن موعد أذان ${PRAYER_LABELS[pk]} — اضغط لتشغيل فيديو الأذان والدعاء`
+                      : `متبقي ${prefs.prayerLeadMinutes} دقائق على أذان ${PRAYER_LABELS[pk]}`,
+                    tag,
+                    type: isExact ? 'speech' : 'reminder',
+                    silentSpeech: isExact,
+                    playAdhan: isExact,
+                    requireInteraction: isExact,
+                    label: `أذان ${PRAYER_LABELS[pk]}`,
+                    prayer: pk,
+                    isFajr: pk === 'fajr',
+                    voiceId: chosenVoice,
+                    silent: isExact ? true : !prefs.soundEnabled,
+                    priority: 'high',
+                    kind: isExact ? 'adhan' : 'prayer-reminder',
+                    ...(isExact ? { image: '/pwa-512x512.png?v=2' } : {}),
+                    url: isExact
+                      ? `/?playAdhan=${pk}&voice=${chosenVoice}&isFajr=${pk === 'fajr' ? '1' : '0'}&nid=${encodeURIComponent(nid)}&speak=1`
+                      : `/?nid=${encodeURIComponent(nid)}`,
+                  },
+                  { urgency: 'high', ttlSeconds: isExact ? 900 : 600 }
+                )
               )
             );
           }
@@ -1110,22 +1181,39 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
               notificationsQueued += 1;
               const nid = `${dateKey}-prayer10-${pk}-${crypto.randomUUID().slice(0, 8)}`;
               urgentPrayerTasks.push(
-                sendWebPushPayloadDetailed(
-                  subKey,
-                  subscription,
-                  {
-                    nid,
-                    title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
-                    body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
-                    tag: `yaqeen-prayer10-${pk}-${dateKey}`,
-                    requireInteraction: false,
-                    silent: !prefs.soundEnabled,
-                    priority: 'high',
-                    kind: 'prayer-reminder',
-                    url: `/?nid=${encodeURIComponent(nid)}`,
-                  },
-                  { urgency: 'high', ttlSeconds: 600 }
-                )
+                (async () => {
+                  const sendRes = await sendWebPushPayloadDetailed(
+                    subKey,
+                    subscription,
+                    {
+                      nid,
+                      title: `اقتربت صلاة ${PRAYER_LABELS[pk]}`,
+                      body: `متبقي ١٠ دقائق على أذان ${PRAYER_LABELS[pk]} — استعد للصلاة والوضوء`,
+                      tag: `yaqeen-prayer10-${pk}-${dateKey}`,
+                      requireInteraction: false,
+                      silent: !prefs.soundEnabled,
+                      priority: 'high',
+                      kind: 'prayer-reminder',
+                      url: `/?nid=${encodeURIComponent(nid)}`,
+                    },
+                    { urgency: 'high', ttlSeconds: 600 }
+                  );
+                  const isTransientFailure =
+                    !sendRes.ok &&
+                    !sendRes.removedExpired &&
+                    (!sendRes.statusCode ||
+                      sendRes.statusCode === 429 ||
+                      (sendRes.statusCode >= 500 && sendRes.statusCode <= 599));
+                  if (isTransientFailure) {
+                    entry.firedKeys.delete(tenKey);
+                    if (useUpstash) {
+                      await releasePushFiredKeyInUpstash(subKey, tenKey);
+                    } else if (!useRemoteStore) {
+                      dirtySubKeys.add(subKey);
+                    }
+                  }
+                  return sendRes;
+                })()
               );
             }
           }
@@ -1205,6 +1293,23 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
         const diff = minutesSince(minsNow, targetMin);
         return diff >= 0 && diff <= windowMins;
       };
+      const releaseIfTransient = async (dedupeKey: string, sendRes: PushSendResult): Promise<PushSendResult> => {
+        const isTransientFailure =
+          !sendRes.ok &&
+          !sendRes.removedExpired &&
+          (!sendRes.statusCode ||
+            sendRes.statusCode === 429 ||
+            (sendRes.statusCode >= 500 && sendRes.statusCode <= 599));
+        if (isTransientFailure) {
+          entry.firedKeys.delete(dedupeKey);
+          if (useUpstash) {
+            await releasePushFiredKeyInUpstash(subKey, dedupeKey);
+          } else if (!useRemoteStore) {
+            dirtySubKeys.add(subKey);
+          }
+        }
+        return sendRes;
+      };
       const sendOnce = async (keySuffix: string, title: string, body: string, kind: string, tag: string) => {
         const dKey = `${dateKey}-daily-${keySuffix}`;
         if (!(await tryClaimFiredKey(dKey))) return;
@@ -1217,7 +1322,7 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
             silent: !prefs.soundEnabled,
             kind,
             url: '/',
-          })
+          }).then((sendRes) => releaseIfTransient(dKey, sendRes))
         );
       };
 
@@ -1229,9 +1334,10 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
         const configuredMin =
           Number.isFinite(eh) && Number.isFinite(em) ? eh * 60 + em : 17 * 60 + 30;
         const maghribMin = times.maghrib.getHours() * 60 + times.maghrib.getMinutes();
-        const effectiveEveningMin = Math.max(configuredMin, maghribMin);
-        // Never send evening adhkar before Maghrib; if configured earlier, send at Maghrib
-        if (minsNow >= effectiveEveningMin && minsNow <= effectiveEveningMin + 2) {
+        const effectiveEveningMin = Math.max(configuredMin, maghribMin) % 1440;
+        const diffEvening = minutesSince(minsNow, effectiveEveningMin);
+        // Never send evening adhkar before Maghrib; wrap-safe across midnight
+        if (diffEvening >= 0 && diffEvening <= 2) {
           const eveningDedupe = `${dateKey}-evening-adhkar`;
           if (await tryClaimFiredKey(eveningDedupe)) {
             notificationsQueued += 1;
@@ -1243,7 +1349,7 @@ async function checkServerPushReminders(options?: { dryRun?: boolean }): Promise
                 silent: !prefs.soundEnabled,
                 kind: 'general',
                 url: '/',
-              })
+              }).then((sendRes) => releaseIfTransient(eveningDedupe, sendRes))
             );
           }
         }
@@ -2500,9 +2606,54 @@ app.post('/api/contact', async (req, res) => {
   }
 });
 
+const PUSH_TEST_RATE_WINDOW_MS = 60_000;
+const PUSH_TEST_MAX_PER_IP = 6;
+const PUSH_TEST_MAX_PER_SUB = 4;
+const pushTestIpHits = new Map<string, number[]>();
+const pushTestSubHits = new Map<string, number[]>();
+
+function isPushTestRateLimited(map: Map<string, number[]>, key: string, maxHits: number, now: number): boolean {
+  if (map.size > 500) {
+    for (const [k, hits] of Array.from(map.entries())) {
+      const fresh = hits.filter((t) => now - t < PUSH_TEST_RATE_WINDOW_MS);
+      if (fresh.length === 0) map.delete(k);
+      else map.set(k, fresh);
+    }
+  }
+  const prev = (map.get(key) ?? []).filter((t) => now - t < PUSH_TEST_RATE_WINDOW_MS);
+  if (prev.length >= maxHits) {
+    map.set(key, prev);
+    return true;
+  }
+  prev.push(now);
+  map.set(key, prev);
+  return false;
+}
+
+function sanitizePushErrorDetail(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  return raw
+    .replace(/https?:\/\/\S+/gi, '[redacted-url]')
+    .replace(/bearer\s+\S+/gi, 'Bearer [redacted]')
+    .slice(0, 140);
+}
+
 app.post('/api/push/test', async (req, res) => {
   if (!vapidReady || !vapidPublicKey) {
     res.status(503).json({ error: 'خدمة إشعارات الخلفية غير مفعّلة حالياً على الخادم.' });
+    return;
+  }
+  const now = Date.now();
+  const forwarded = typeof req.headers['x-forwarded-for'] === 'string'
+    ? req.headers['x-forwarded-for'].split(',')[0].trim()
+    : '';
+  const clientIp = forwarded || req.ip || req.socket.remoteAddress || 'unknown';
+  if (isPushTestRateLimited(pushTestIpHits, clientIp, PUSH_TEST_MAX_PER_IP, now)) {
+    res.status(429).json({
+      ok: false,
+      error: 'تم تجاوز حد طلبات اختبار الإشعارات مؤقتاً — انتظر دقيقة ثم حاول مجدداً.',
+      statusCode: 429,
+    });
     return;
   }
   const body = req.body as {
@@ -2517,6 +2668,14 @@ app.post('/api/push/test', async (req, res) => {
     return;
   }
   const key = hashEndpoint(sub.endpoint);
+  if (isPushTestRateLimited(pushTestSubHits, key, PUSH_TEST_MAX_PER_SUB, now)) {
+    res.status(429).json({
+      ok: false,
+      error: 'تم إرسال عدة اختبارات لهذا الاشتراك خلال الدقيقة الأخيرة — انتظر قليلاً.',
+      statusCode: 429,
+    });
+    return;
+  }
   const kind = typeof body?.kind === 'string' ? body.kind : 'general';
   const voiceCandidate = String(body?.voiceId ?? 'makkah');
   const voiceId = VALID_VOICES.has(voiceCandidate) ? voiceCandidate : 'makkah';
@@ -2585,12 +2744,28 @@ app.post('/api/push/test', async (req, res) => {
     };
   }
 
-  const ok = await sendWebPushPayload(key, sub, payload);
-  if (!ok) {
-    res.status(502).json({ error: 'تعذّر إرسال إشعار الخلفية الآن — أعد تفعيل إذن الإشعارات.' });
+  const sendResult = await sendWebPushPayloadDetailed(key, sub, payload);
+  if (!sendResult.ok) {
+    const statusCode = typeof sendResult.statusCode === 'number' ? sendResult.statusCode : null;
+    const errorMsg =
+      statusCode === 404 || statusCode === 410
+        ? 'انتهت صلاحية اشتراك الإشعارات في المتصفح — أعد تفعيل الإشعارات لإنشاء اشتراك جديد.'
+        : statusCode === 401 || statusCode === 403
+        ? 'فشل توقيع VAPID مع خدمة إشعارات المتصفح — قد تكون المفاتيح غير متطابقة مع الاشتراك.'
+        : statusCode === 429
+        ? 'خدمة إشعارات المتصفح حدّت الطلبات مؤقتاً — حاول بعد قليل.'
+        : 'تعذّر إرسال إشعار الخلفية الآن — أعد تفعيل إذن الإشعارات.';
+    res.status(502).json({
+      ok: false,
+      error: errorMsg,
+      statusCode,
+      removedExpired: sendResult.removedExpired,
+      retried: sendResult.retried,
+      detail: sanitizePushErrorDetail(sendResult.error),
+    });
     return;
   }
-  res.json({ ok: true });
+  res.json({ ok: true, retried: sendResult.retried });
 });
 
 // Allowlisted HTTPS audio proxy: resolves cross-origin redirects & adds CORS + Range headers

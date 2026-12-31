@@ -378,14 +378,18 @@ export async function sendServerPushTest(
     });
     if (!res.ok) {
       let errMsg = 'تعذّر إرسال إشعار الخلفية من الخادم.';
+      let statusCode: number | null = null;
       try {
-        const data = (await res.json()) as { error?: string };
+        const data = (await res.json()) as { error?: string; statusCode?: number | null };
         if (data?.error) errMsg = data.error;
+        if (typeof data?.statusCode === 'number') statusCode = data.statusCode;
       } catch {
         // ignore
       }
-      console.warn('[YaqeenPush] /api/push/test failed:', res.status, errMsg);
-      return { ok: false, errorMessage: errMsg };
+      const codeSuffix = statusCode !== null ? ` (HTTP ${statusCode})` : ` (HTTP ${res.status})`;
+      const fullErr = errMsg.includes('HTTP ') ? errMsg : `${errMsg}${codeSuffix}`;
+      console.warn('[YaqeenPush] /api/push/test failed:', res.status, fullErr);
+      return { ok: false, errorMessage: fullErr };
     }
     return { ok: true };
   } catch (err) {
@@ -402,7 +406,11 @@ export async function sendServerPushTest(
 export interface ServerPushDiagnosticStatus {
   ok: boolean;
   vapidReady: boolean;
-  storeMode: 'firestore' | 'file' | 'unknown';
+  storeMode: 'upstash' | 'firestore' | 'file' | 'unknown';
+  upstashConfigured?: boolean;
+  upstashConnected?: boolean;
+  upstashLatencyMs?: number;
+  upstashError?: string;
   firestoreConnected: boolean;
   firestoreError?: string;
   registered: boolean;
@@ -431,10 +439,22 @@ export async function fetchServerPushStatus(): Promise<ServerPushDiagnosticStatu
       };
     }
     const data = (await res.json()) as Partial<ServerPushDiagnosticStatus>;
+    const normalizedStoreMode: ServerPushDiagnosticStatus['storeMode'] =
+      data.storeMode === 'upstash'
+        ? 'upstash'
+        : data.storeMode === 'firestore'
+        ? 'firestore'
+        : data.storeMode === 'file'
+        ? 'file'
+        : 'unknown';
     return {
       ok: Boolean(data.ok),
       vapidReady: Boolean(data.vapidReady),
-      storeMode: data.storeMode === 'firestore' ? 'firestore' : data.storeMode === 'file' ? 'file' : 'unknown',
+      storeMode: normalizedStoreMode,
+      ...(typeof data.upstashConfigured === 'boolean' ? { upstashConfigured: data.upstashConfigured } : {}),
+      ...(typeof data.upstashConnected === 'boolean' ? { upstashConnected: data.upstashConnected } : {}),
+      ...(typeof data.upstashLatencyMs === 'number' ? { upstashLatencyMs: data.upstashLatencyMs } : {}),
+      ...(typeof data.upstashError === 'string' && data.upstashError ? { upstashError: data.upstashError } : {}),
       firestoreConnected: Boolean(data.firestoreConnected),
       firestoreError: data.firestoreError,
       registered: Boolean(data.registered),
